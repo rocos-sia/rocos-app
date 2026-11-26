@@ -115,6 +115,18 @@ Drive Hardware::parseDrive(const YAML::Node& node) {
             if (!std::isfinite(scale) || scale == 0.0)
                 throw std::invalid_argument("Hardware transform scales must be finite and nonzero");
         d.transform.user_unit_name = yamlGetStr(trans, "user_unit_name", "rad");
+        const auto sensor = trans["sensor_torque"];
+        if (sensor.IsDefined()) {
+            if (sensor.IsMap() && sensor["mv_per_nm"].IsDefined())
+                throw std::invalid_argument("transform.sensor_torque.mv_per_nm is obsolete; use nm_per_mv (N·m/mV)");
+            if (!sensor.IsMap() || sensor.size() != 2 || !sensor["offset_mv"] || !sensor["nm_per_mv"])
+                throw std::invalid_argument("transform.sensor_torque requires offset_mv and nm_per_mv");
+            const double offset_mv = sensor["offset_mv"].as<double>();
+            const double nm_per_mv = sensor["nm_per_mv"].as<double>();
+            if (!std::isfinite(offset_mv) || !std::isfinite(nm_per_mv) || nm_per_mv == 0.0)
+                throw std::invalid_argument("transform.sensor_torque requires finite values and nonzero nm_per_mv");
+            d.transform.sensor_torque = Drive::Transform::SensorTorqueCalibration{offset_mv, nm_per_mv};
+        }
     }
 
     // 解析 inputs 子节点（PDO 变量名映射）
@@ -560,13 +572,30 @@ double Hardware::GetJointLoadTorque(int32_t id) {
 
     // 根据 torque_source 选择读取通道，对调用者透明
     if (drive.torque_source == TorqueSource::SecondaryPosition) {
+        if (drive.transform.sensor_torque)
+            return readJointSensorTorque(static_cast<size_t>(idx)).value_or(0.0);
         if (!cache.secondary_position_value) return 0.0;
-        return static_cast<double>(cache.secondary_position_value.read()) /
-               drive.transform.load_torque_per_unit;
+        return static_cast<double>(cache.secondary_position_value.read()) / drive.transform.load_torque_per_unit;
     } else {
         if (!cache.load_torque_value) return 0.0;
         return static_cast<double>(cache.load_torque_value.read()) / drive.transform.load_torque_per_unit;
     }
+}
+
+std::optional<double> Hardware::GetJointSensorTorque(int32_t model_index) const {
+    if (model_index < 0 || static_cast<size_t>(model_index) >= ModelJointCount()) {
+        return std::nullopt;
+    }
+    const auto idx = getDriveIdx(DriveIdByModelIndex(static_cast<size_t>(model_index)));
+    if (idx < 0) return std::nullopt;
+    return readJointSensorTorque(static_cast<size_t>(idx));
+}
+
+std::optional<double> Hardware::readJointSensorTorque(size_t drive_index) const {
+    const auto& sensor = drive_pdo_cache_[drive_index].secondary_position_value;
+    const auto& calibration = config_.drives[drive_index].transform.sensor_torque;
+    if (!sensor || !calibration) return std::nullopt;
+    return calibration->toNm(sensor.read());
 }
 
 void Hardware::SetJointPosition(int32_t id, double pos) {

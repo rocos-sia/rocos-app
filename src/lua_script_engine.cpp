@@ -611,6 +611,11 @@ private:
             "GetJointLoadTorque", [this](int index) {
                 return robot_.getJointLoadTorque(checkedJointIndex(index));
             });
+        robot_table_.set_function("GetJointSensorTorque", [this](int index) -> sol::optional<double> {
+            const auto torque = robot_.getJointSensorTorque(checkedJointIndex(index));
+            if (torque) return *torque;
+            return {};
+        });
         robot_table_.set_function(
             "GetJointTorqueFilter", [this](int index) {
                 return robot_.getJointTorqueFilter(checkedJointIndex(index));

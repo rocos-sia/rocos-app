@@ -20,6 +20,7 @@
 
 #include <cstdint>
 #include <chrono>
+#include <optional>
 #include <vector>
 
 #include "drive_interface.hpp"
@@ -105,5 +106,9 @@ class HardwareInterface : public DriveInterface,
     return {};
   }
 
+  /// @brief 按模型关节索引读取传感器力矩 [N·m]，缺 PDO 映射或标定时返回空值。
+  virtual std::optional<double> GetJointSensorTorque(int32_t /*model_index*/) const {
+    return std::nullopt;
+  }
 };
 }  // namespace rocos

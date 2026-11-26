@@ -398,6 +398,10 @@ class Robot {
   // 获取滤波后的数据
   inline double getJointTorqueFilter(int id) { return getJointLoadTorque(id); }
   inline double getJointSecondaryPositionInCnt(int id) { return 0.0; }
+  /// @brief 读取指定模型关节的力矩传感器，使用 0 基索引。
+  inline std::optional<double> getJointSensorTorque(int id) const {
+    return hardware ? hardware->GetJointSensorTorque(id) : std::nullopt;
+  }
 
   inline void setJointPosition(int id, double pos) {
     auto command_lock = LockToolState();

@@ -92,6 +92,15 @@ struct Drive {
         double vel_per_unit = 1.0;     // 速度码值/(单位/s)，YAML 缺省时取 pos_per_unit
         double torque_per_unit = 1.0;  // 驱动器力矩码值/单位力矩
         double load_torque_per_unit = 1.0;   // 负载力矩码值/单位力矩
+        struct SensorTorqueCalibration {
+            double offset_mv;
+            double nm_per_mv;  // 有符号灵敏度 [N·m/mV]
+
+            double toNm(int32_t raw_mv) const {
+                return (static_cast<double>(raw_mv) - offset_mv) * nm_per_mv;
+            }
+        };
+        std::optional<SensorTorqueCalibration> sensor_torque;
         std::string user_unit_name = "rad";  // 用户单位名称
     } transform;
 
@@ -236,6 +245,7 @@ public:
     double GetJointVelocity(int32_t id) override;
     double GetJointTorque(int32_t id) override;
     double GetJointLoadTorque(int32_t id) override;
+    std::optional<double> GetJointSensorTorque(int32_t model_index) const override;
     void SetJointPosition(int32_t id, double pos) override;
     void SetJointVelocity(int32_t id, double vel) override;
     void SetJointTorque(int32_t id, double tau) override;
@@ -307,6 +317,7 @@ private:
 
     /// @brief 将力矩原始值转换为物理单位
     double torqueToUnit(const Drive& drive, int16_t raw_torque) const;
+    std::optional<double> readJointSensorTorque(size_t drive_index) const;
 
     // ========== PDO 索引缓存结构体（初始化阶段一次性解析，运行阶段按索引读写）==========
 
