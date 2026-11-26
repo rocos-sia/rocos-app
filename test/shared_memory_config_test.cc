@@ -341,15 +341,24 @@ TEST_CASE("Hardware mimic position commands follow source commands in user units
 
 TEST_CASE("Hardware converts independent position velocity torque and load PDO scales") {
     bool secondary = false;
-    SUBCASE("Load torque int16 channel") {}
-    SUBCASE("Secondary position int32 channel carries load torque") { secondary = true; }
+    bool has_sensor = true;
+    bool calibrated = true;
+    SUBCASE("Analog feedback and independent calibrated torque sensor") {}
+    SUBCASE("Secondary position provides calibrated load feedback") { secondary = true; }
+    SUBCASE("Secondary position remains selectable for legacy load feedback") {
+        secondary = true;
+        calibrated = false;
+    }
+    SUBCASE("Mapped auxiliary PDO without calibration") { calibrated = false; }
+    SUBCASE("No PDO mapping for the torque sensor") { has_sensor = false; }
     BusFixture bus(1, 8);
     auto& master = bus.master;
     auto& slave = master.ecatBus->slaves[0];
-    slave.input_var_num = 5;
+    slave.input_var_num = has_sensor ? 6 : 5;
     BusFixture::descriptor(slave.input_vars[2], "velocity", 7, 4);
     BusFixture::descriptor(slave.input_vars[3], "torque", 11, 2);
-    BusFixture::descriptor(slave.input_vars[4], "load", 13, secondary ? 4 : 2);
+    BusFixture::descriptor(slave.input_vars[4], "load", 13, 2);
+    if (has_sensor) BusFixture::descriptor(slave.input_vars[5], "sensor", 15, 4);
     slave.output_var_num = 4;
     BusFixture::descriptor(slave.output_vars[2], "target velocity", 7, 4);
     BusFixture::descriptor(slave.output_vars[3], "target torque", 11, 2);
@@ -357,10 +366,8 @@ TEST_CASE("Hardware converts independent position velocity torque and load PDO s
     master.setSlaveInputVarValue<int32_t>(0, 1, 300);
     master.setSlaveInputVarValue<int32_t>(0, 2, -120);
     master.setSlaveInputVarValue<int16_t>(0, 3, -20);
-    if (secondary)
-        master.setSlaveInputVarValue<int32_t>(0, 4, 80000);
-    else
-        master.setSlaveInputVarValue<int16_t>(0, 4, 80);
+    master.setSlaveInputVarValue<int16_t>(0, 4, 80);
+    if (has_sensor) master.setSlaveInputVarValue<int32_t>(0, 5, calibrated ? 2476 : -80000);
     REQUIRE(master.publishReady());
     REQUIRE(master.notifyClients());
     const pid_t child = fork();
@@ -371,24 +378,32 @@ TEST_CASE("Hardware converts independent position velocity torque and load PDO s
   - id: 0
     type: driver
     transform: {pos_per_unit: 50, vel_per_unit: -20, torque_per_unit: 4, load_torque_per_unit: 8, ratio: 2, offset_pos_cnt: 100}
-    inputs: {status_word: status, position_actual_value: position, velocity_actual_value: velocity, torque_actual_value: torque, load_torque_value: load}
+    inputs: {status_word: status, position_actual_value: position, velocity_actual_value: velocity, torque_actual_value: torque, load_torque_value: load, secondary_position_value: sensor}
     outputs: {control_word: control, target_position: target, target_velocity: target velocity, target_torque: target torque}
 )");
+            if (calibrated)
+                yaml["hardware"][0]["transform"]["sensor_torque"] = YAML::Load("{offset_mv: 2496, nm_per_mv: -0.05}");
             auto config = rocos::Hardware::LoadConfigFromNode(yaml);
             auto& drive = config.drives[0];
-            if (secondary) {
-                drive.torque_source = rocos::TorqueSource::SecondaryPosition;
-                drive.inputs.load_torque_value.clear();
-                drive.inputs.secondary_position_value = "load";
-            }
+            if (secondary) drive.torque_source = rocos::TorqueSource::SecondaryPosition;
             bool ok = false;
             {
                 rocos::Hardware hardware(config, bus.id);
+                const double load_torque = secondary ? (calibrated ? 1.0 : -10000.0) : 10.0;
                 ok = hardware.GetPosition()(0) == 2.0 && hardware.GetJointPosition(0) == 2.0 &&
                      hardware.GetVelocity()(0) == 3.0 && hardware.GetJointVelocity(0) == 3.0 &&
                      hardware.GetTorque()(0) == -5.0 && hardware.GetJointTorque(0) == -5.0 &&
-                     hardware.GetLoadTorque()(0) == (secondary ? 10000.0 : 10.0) &&
-                     hardware.GetJointLoadTorque(0) == (secondary ? 10000.0 : 10.0);
+                     hardware.GetLoadTorque()(0) == load_torque &&
+                     hardware.GetJointLoadTorque(0) == load_torque;
+                const auto sensor_torque = hardware.GetJointSensorTorque(0);
+                ok = ok && (has_sensor && calibrated ? sensor_torque == 1.0 : !sensor_torque) &&
+                     !hardware.GetJointSensorTorque(-1) && !hardware.GetJointSensorTorque(1);
+                if (has_sensor && calibrated) {
+                    master.setSlaveInputVarValue<int32_t>(0, 5, 2496);
+                    ok = ok && hardware.GetJointSensorTorque(0) == 0.0;
+                    master.setSlaveInputVarValue<int32_t>(0, 5, 2516);
+                    ok = ok && hardware.GetJointSensorTorque(0) == -1.0;
+                }
                 rocos::JntArray value(1);
                 value(0) = -2.0;
                 hardware.SetPosition(value);

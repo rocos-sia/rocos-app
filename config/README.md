@@ -60,8 +60,22 @@ cmake --build --preset release --parallel 2
 `raw / vel_per_unit / ratio`；驱动器力矩 `raw / torque_per_unit`；负载力矩
 `raw / load_torque_per_unit`。位置、速度、驱动器力矩下发采用相应逆变换，位置继续按现有逻辑取整和校验限位。
 `ratio` 只参与位置和速度变换，`offset_pos_cnt` 只作用于位置。
-`torque_source: load_torque`（int16）和 `secondary_position`（int32）都使用
-`load_torque_per_unit`，后者虽借用位置 PDO，数据语义仍为负载力矩。负载力矩目前只有读取接口。
+`torque_source: load_torque`（int16）使用 `load_torque_per_unit`。
+`secondary_position`（int32）有传感器标定时使用下方电压换算，省略标定时使用 `load_torque_per_unit`。
+
+关节力矩传感器可在驱动器的 `transform` 下添加可选标定，应用于映射到
+`inputs.secondary_position_value` 的电压 PDO：
+
+```yaml
+transform:
+  sensor_torque:
+    offset_mv: 2496.0
+    nm_per_mv: -0.0480186
+```
+
+传感器力矩为 `(pdo_mv - offset_mv) * nm_per_mv`。证书灵敏度单位为 N·m/V 时，
+除以 1000 得到 `nm_per_mv`。两个字段须为有限数，`nm_per_mv` 须非零，可带负号。
+旧字段 `mv_per_nm` 会被拒绝。缺少标定或 PDO 时，`GetJointSensorTorque()` 返回空值。
 比例必须有限且非零，允许负比例表示方向反转。直接构造 C++ `Drive` 时各比例初值为 `1.0`，应显式设置所需比例；速度继承位置比例由 YAML 解析完成。
 
 旧 YAML 字段 `cnt_per_unit` 已更名为 `pos_per_unit`，使用旧字段会拒绝加载。

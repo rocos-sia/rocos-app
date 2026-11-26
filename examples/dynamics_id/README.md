@@ -206,6 +206,33 @@ CSP 的实测保持力矩仅用于诊断。力矩幅值限制为 Nm，CST 周期
 带非零温度斜率的模型可以离线检查，在线执行会在连接前拒绝，不能用常温冒充实测温度。
 旧 `--sim`、HTTP、`rated_torque` 和 Robot 配置参数不再使用；仿真使用兼容 v2 主站的实例 ID。
 
+## 右臂传感器力矩与辨识重力对照
+
+`rightArmTorqueCompareMain` 仅以只读方式接入已运行的右臂 EtherCAT 主站（ID 1）。
+它读取关节实际位置、速度、状态字和 `0x20A0:00`，按硬件 YAML 中的
+`transform.sensor_torque` 使用 `(pdo_mv - offset_mv) * nm_per_mv` 计算 N·m。模型沿用辨识导出的
+`rigid_model.json` 及匹配的 URDF，计算同一姿态的 `Y(q,0,0)·Pβ` 重力项。
+同帧读取有符号的驱动器实际力矩 `0x6077:00`，按 `raw / torque_per_unit` 换算为 N·m，
+与整机辨识采集的驱动器反馈使用同一换算。该数值是驱动器反馈，可用于与传感器交叉对照。
+主站须已处于 OP。程序以约 100 Hz 采样，驱动器在使能或下使能状态均可采集。程序通过
+只读映射记录状态字，主站退出 OP 或心跳中断时结束采集。
+
+```bash
+cmake --build build/dualarm --target rightArmTorqueCompareMain -j2
+./build/dualarm/bin/rightArmTorqueCompareMain --config=/absolute/path/identified_impedance.yaml --check_only
+./build/dualarm/bin/rightArmTorqueCompareMain --config=/absolute/path/identified_impedance.yaml \
+  --duration=10 --output=/absolute/path/right_arm_torque_compare.csv
+python3 examples/dynamics_id/plot_sensor_torque_comparison.py \
+  /absolute/path/right_arm_torque_compare.csv /absolute/path/right_arm_torque_compare.png
+```
+
+CSV 每行记录一个关节的角度、速度、状态字、传感器原始 mV、传感器力矩、预测重力力矩和差值，
+以及驱动器原始码值 `drive_torque_raw` 和换算后的 `drive_torque_nm`。
+全臂速度绝对值均不超过 0.01 rad/s 的采样标记为静止。绘图脚本需要 Matplotlib，
+逐轴绘制 CSV 中的力矩曲线，并用静止且电压非零的读数统计传感器与模型的差值。
+下使能时抱闸和外部支撑可能参与承载，
+静态差值适合检查零点、符号和量级，动态辨识精度需另用运动数据验证。
+
 ## 离线验证
 
 ```bash

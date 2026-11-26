@@ -339,9 +339,12 @@ outputs: {control_word: '', mode_of_operation: '', target_position: '', target_v
             const auto name = group.first.as<std::string>();
             if (group.second.IsMap() && node[name]) {
                 require(node[name].IsMap(), at + "." + name + " must be a mapping");
-                for (const auto& value : node[name])
-                    require(group.second[value.first.as<std::string>()].IsDefined(),
-                            at + "." + name + ": unknown field " + value.first.as<std::string>());
+                for (const auto& value : node[name]) {
+                    const auto field = value.first.as<std::string>();
+                    const bool optional_calibration = type == "driver" && name == "transform" && field == "sensor_torque";
+                    require(group.second[field].IsDefined() || optional_calibration,
+                            at + "." + name + ": unknown field " + field);
+                }
             }
         }
         // 速度比例继承本次配置的位置比例，再合并其它缺省值。

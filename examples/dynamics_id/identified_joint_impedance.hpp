@@ -38,6 +38,9 @@ class IdentifiedJointImpedanceController {
 
     // 最近一次成功计算的补偿分量；frictionTorque 已乘 frictionScale。
     const Eigen::VectorXd &rigidTorque() const;
+
+    // 由辨识刚体参数计算静态重力项 Y(q,0,0)·Pβ [N·m]，更新 rigidTorque()。
+    const Eigen::VectorXd &gravityTorque(const Eigen::VectorXd &q);
     const Eigen::VectorXd &frictionTorque() const;
 
     // Y(q,dq,0) P beta + frictionScale * friction + Kp(qDesired-q) - Kd*dq.

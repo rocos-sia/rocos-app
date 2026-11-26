@@ -534,6 +534,46 @@ TEST_CASE_FIXTURE(ConfigFixture, "Hardware transform defaults survive normalizat
     CHECK_FALSE(exported["cnt_per_unit"].IsDefined());
 }
 
+TEST_CASE_FIXTURE(ConfigFixture, "Hardware torque sensor calibration is optional and survives export") {
+    const auto app = composed();
+    const auto hardware = directory / "robots/talon/hardware.yaml";
+    auto yaml = YAML::LoadFile(hardware.string());
+    auto transform = yaml["hardware"][0]["transform"];
+    SUBCASE("Absent calibration stays absent") {
+        const auto config = rocos::AppConfig::load(app.string());
+        CHECK_FALSE(config.robot.hardware->drives[0].transform.sensor_torque.has_value());
+        CHECK_FALSE(config.effective["robot"]["hardware"][0]["transform"]["sensor_torque"].IsDefined());
+    }
+    SUBCASE("Zero offset and signed scale are accepted and exported") {
+        transform["sensor_torque"] = YAML::Load("{offset_mv: 0, nm_per_mv: -0.0480186}");
+        write(hardware, yaml);
+        const auto config = rocos::AppConfig::load(app.string());
+        const auto& calibration = config.robot.hardware->drives[0].transform.sensor_torque;
+        REQUIRE(calibration.has_value());
+        CHECK(calibration->offset_mv == 0.0);
+        CHECK(calibration->nm_per_mv == -0.0480186);
+        const auto output = directory / "export-sensor";
+        config.exportConfiguration(output.string());
+        const auto snapshot = YAML::LoadFile((output / "effective.yaml").string());
+        const auto sensor = snapshot["robot"]["hardware"][0]["transform"]["sensor_torque"];
+        CHECK(sensor["offset_mv"].as<double>() == 0.0);
+        CHECK(sensor["nm_per_mv"].as<double>() == -0.0480186);
+    }
+    SUBCASE("Invalid calibration is rejected") {
+        for (const auto* value : {"null", "{offset_mv: 2496}", "{nm_per_mv: -0.05}",
+                                 "{offset_mv: 2496, nm_per_mv: 0}", "{offset_mv: .nan, nm_per_mv: -0.05}",
+                                 "{offset_mv: 2496, nm_per_mv: .inf}", "{offset_mv: 2496, nm_per_mv: -0.05, typo: 1}",
+                                 "{offset_mv: 2496, mv_per_nm: -20}",
+                                 "{offset_mv: 2496, nm_per_mv: -0.05, mv_per_nm: -20}"}) {
+            INFO(value);
+            transform["sensor_torque"] = YAML::Load(value);
+            write(hardware, yaml);
+            CHECK_THROWS(rocos::AppConfig::load(app.string()));
+            CHECK_THROWS(rocos::Hardware::LoadConfigFromNode(yaml));
+        }
+    }
+}
+
 TEST_CASE_FIXTURE(ConfigFixture, "Hardware transform rejects invalid scales in composed configuration") {
     const auto app = composed();
     auto yaml = YAML::LoadFile((directory / "robots/talon/hardware.yaml").string());

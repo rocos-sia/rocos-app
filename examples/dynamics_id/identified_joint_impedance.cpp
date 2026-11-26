@@ -237,6 +237,11 @@ struct IdentifiedJointImpedanceController::Impl {
         }
     }
 
+    void updateRigidTorque(const Eigen::VectorXd &q, const Eigen::VectorXd &dq) {
+        const auto &regressor = pinocchio::computeJointTorqueRegressor(model, *data, q, dq, zeroAcceleration);
+        rigidTorque.noalias() = regressor * parameters;
+    }
+
     // 计算前检查完整输入，避免非有限值、越限目标或缺失温度进入补偿公式。
     void validateInput(const Eigen::VectorXd &q, const Eigen::VectorXd &dq,
                        const Eigen::VectorXd &qDesired, const Eigen::VectorXd &temperature) const {
@@ -294,6 +299,14 @@ const IdentifiedJointImpedanceConfig &IdentifiedJointImpedanceController::config
 const Eigen::VectorXd &IdentifiedJointImpedanceController::rigidTorque() const {
     return impl_->rigidTorque;
 }
+const Eigen::VectorXd &IdentifiedJointImpedanceController::gravityTorque(const Eigen::VectorXd &q) {
+    auto &state = *impl_;
+    require(q.size() == state.zeroAcceleration.size() && q.allFinite(), "Invalid gravity-model pose");
+    state.updateRigidTorque(q, state.zeroAcceleration);
+    require(state.rigidTorque.allFinite(), "Nonfinite gravity torque");
+    return state.rigidTorque;
+}
+
 const Eigen::VectorXd &IdentifiedJointImpedanceController::frictionTorque() const {
     return impl_->frictionTorque;
 }
@@ -314,9 +327,7 @@ const Eigen::VectorXd &IdentifiedJointImpedanceController::computeTorque(
 
     // 第三项输入零，仅提取科氏/离心和重力补偿，不抵消机械臂本身的惯量。
     // 这不表示实际加速度为零，也不需要在这里估计或反馈实际加速度。
-    const auto &Y = pinocchio::computeJointTorqueRegressor(state.model, *state.data, q, dq,
-                                                           state.zeroAcceleration);
-    state.rigidTorque.noalias() = Y * state.parameters;
+    state.updateRigidTorque(q, dq);
 
     for (int i = 0; i < n; ++i) {
         const auto &friction = state.friction[i];
