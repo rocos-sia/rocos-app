@@ -78,6 +78,7 @@ public:
 
     /// @brief 生成当前周期的关节参考位置（内含 OTG 推进）
     Result GenerateRef(Reference& ref_out) override;
+    Result GenerateRef(Reference& ref_out, JntArray& velocity_ref) override;
 
 
     bool CanPause()  const override { return true; }

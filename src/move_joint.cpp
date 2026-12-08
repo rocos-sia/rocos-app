@@ -172,7 +172,16 @@ Result MoveJoint::Reset() {
 // ============================================================================
 
 Result MoveJoint::GenerateRef(Reference& ref_out) {
+    JntArray velocity_ref;
+    return GenerateRef(ref_out, velocity_ref);
+}
+
+Result MoveJoint::GenerateRef(Reference& ref_out, JntArray& velocity_ref) {
+    velocity_ref.resize(0);
     if (!has_motion_) {
+        ref_out = q_start_;
+        velocity_ref.resize(q_start_.rows());
+        velocity_ref.data.setZero();
         return Result::PlanFinished;
     }
 
@@ -185,10 +194,17 @@ Result MoveJoint::GenerateRef(Reference& ref_out) {
 
     const auto n = q_start_.rows();
     const double s = profile_.position();
+    double ds = profile_.velocity();
+    if (!std::isfinite(s) || !std::isfinite(ds)) return Result::PlanError;
+    // 停稳或归一化位置已限制在端点时，禁止继续向端点外发速度前馈。
+    if (rc == 0 || (s <= 0.0 && ds < 0.0) || (s >= 1.0 && ds > 0.0))
+        ds = 0.0;
 
     JntArray q_out(n);
+    velocity_ref.resize(n);
     for (unsigned int i = 0; i < n; ++i) {
         q_out(i) = q_start_(i) + s * delta_(i);
+        velocity_ref(i) = ds * delta_(i);
     }
 
     ref_out = std::move(q_out);

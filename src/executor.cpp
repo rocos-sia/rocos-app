@@ -47,13 +47,17 @@ Result Executor::Update() {
   if (motion_ == nullptr || controller_ == nullptr || hardware_ == nullptr) {
     emitLogEvent(LogEventType::Result, LogModule::Executor,
                  static_cast<int>(Result::ParameterPointerEqualsNullptr));
+    if (hardware_) hardware_->ClearVelocityOffset();
     return Result::ParameterPointerEqualsNullptr;
   }
 
   auto* servo=dynamic_cast<MoveServo*>(motion_);
   auto complete=[&](Result result) {
     if (servo) servo->CompleteCycle(result);
-    if (static_cast<int>(result)<0 && servo) hardware_->RequestSafetyStop();
+    if (static_cast<int>(result)<0) {
+      if (servo) hardware_->RequestSafetyStop();
+      hardware_->ClearVelocityOffset();
+    }
     return result;
   };
   if (hardware_->SafetyStopRequested()) return complete(Result::LostHeartbeat);
@@ -63,7 +67,8 @@ Result Executor::Update() {
   // ① Motion → 当前参考位姿
   profiler_->MeasureStart(kMotionMeasurement);
   Reference ref;
-  res = motion_->GenerateRef(ref);
+  JntArray velocity_ref;
+  res = motion_->GenerateRef(ref, velocity_ref);
 
   profiler_->MeasureEnd(kMotionMeasurement);
 
@@ -88,8 +93,14 @@ Result Executor::Update() {
   sum += static_cast<int>(res);
 
 
-  // ③ 下发硬件
-  res = controller_->UpdateCmd(q_cmd);
+  // ③ 若控制器（例如虚拟墙）修改了位置，原轨迹的速度不再适用。
+  if (velocity_ref.rows()) {
+    const auto* planned_position = std::get_if<JntArray>(&ref);
+    if (!planned_position || planned_position->rows() != q_cmd.rows() ||
+        !planned_position->data.isApprox(q_cmd.data, 0.0))
+      velocity_ref.resize(0);
+  }
+  res = controller_->UpdateCmd(q_cmd, velocity_ref);
 
   if (static_cast<int>(res) < 0) {
     emitLogEvent(LogEventType::CommandFailed, LogModule::Executor, static_cast<int>(res));

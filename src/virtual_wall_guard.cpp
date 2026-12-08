@@ -86,6 +86,11 @@ Result VirtualWallGuard::UpdateCmd(const JntArray& q_cmd) {
     return Result::NoError;
 }
 
+Result VirtualWallGuard::UpdateCmd(const JntArray& q_cmd, const JntArray& velocity_ref) {
+    if (inner_) return inner_->UpdateCmd(q_cmd, velocity_ref);
+    return Result::NoError;
+}
+
 // ============================================================================
 // TCP 位置计算
 // ============================================================================

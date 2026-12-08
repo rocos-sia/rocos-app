@@ -28,6 +28,9 @@
 #include <test/doctest.h>
 
 #include "src/position_controller.hpp"
+#include "src/executor.hpp"
+#include "src/move_joint.hpp"
+#include "src/move_hold.hpp"
 
 // ==========================================================================
 // Fake 实现 — 替代真实 Hardware / Model，使 PositionController 可脱离硬件测试
@@ -72,6 +75,13 @@ public:
         last_set_position_ = q;
         ++set_position_count_;
     }
+    rocos::JntArray last_velocity_offset_;
+    void SetPositionWithVelocityOffset(const rocos::JntArray& q,
+                                       const rocos::JntArray& velocity) override {
+        SetPosition(q);
+        last_velocity_offset_ = velocity;
+    }
+    void ClearVelocityOffset() override { last_velocity_offset_.resize(0); }
     void SetVelocity(const rocos::JntArray&) override {}
     void SetTorque(const rocos::JntArray&) override {}
     void SetMode(int8_t mode) override {
@@ -739,4 +749,104 @@ TEST_CASE("Position lag permits output while command differential velocity remai
     q(0) = .004;
     CHECK(ctrl.UpdateCmd(q) == rocos::Result::SpeedLimit);
     CHECK(hw.set_position_count_ == 2);
+}
+
+TEST_CASE("MoveJ forwards signed planned velocity through the executor and clears on hold or error") {
+    FakeHardware hw;
+    FakeModel model;
+    hw.fake_position_ = rocos::JntArray(3);
+    hw.fake_position_.data.setZero();
+    model.SetLimits(3, -2, 2, 2);
+    rocos::PositionController ctrl;
+    REQUIRE(ctrl.SetHardware(&hw) == rocos::Result::NoError);
+    REQUIRE(ctrl.SetModel(&model) == rocos::Result::NoError);
+    REQUIRE(ctrl.SetReady() == rocos::Result::NoError);
+
+    rocos::JntArray goal(3);
+    goal.data << .5, -.25, 0.;
+    rocos::MoveJoint move(hw.fake_position_, goal, .5, 2., 10., .001);
+    REQUIRE(move.Reset() == rocos::Result::NoError);
+    rocos::MoveHold hold(goal);
+    rocos::Executor executor(&move, &ctrl, &hw);
+    double peak = 0.;
+    rocos::Result result = rocos::Result::NoError;
+    for (int i = 0; i < 5000 && result == rocos::Result::NoError; ++i) {
+        result = executor.Update();
+        REQUIRE((result == rocos::Result::NoError || result == rocos::Result::PlanFinished));
+        REQUIRE(hw.last_velocity_offset_.rows() == 3);
+        const double v = hw.last_velocity_offset_(0);
+        CHECK(v >= -1e-9);
+        CHECK(v <= .5 + 1e-9);
+        CHECK(hw.last_velocity_offset_(1) == doctest::Approx(-.5 * v));
+        CHECK(hw.last_velocity_offset_(2) == 0.);
+        peak = std::max(peak, v);
+    }
+    REQUIRE(result == rocos::Result::PlanFinished);
+    CHECK(peak == doctest::Approx(.5));
+    CHECK(hw.last_velocity_offset_.data.isZero());
+    CHECK(hw.last_set_position_.data.isApprox(goal.data));
+
+    executor.SwitchMotion(&hold);
+    REQUIRE(executor.Update() == rocos::Result::NoError);
+    CHECK(hw.last_velocity_offset_.rows() == 0);
+    // Error cleanup is checked with a stale-feedback cycle.
+    hw.last_velocity_offset_ = goal;
+    hw.stale_feedback = true;
+    CHECK(executor.Update() == rocos::Result::LostHeartbeat);
+    CHECK(hw.last_velocity_offset_.rows() == 0);
+    executor.SwitchMotion(&hold);
+}
+
+TEST_CASE("Position command rejects malformed velocity without publishing a partial command") {
+    FakeHardware hw;
+    FakeModel model;
+    hw.fake_position_ = rocos::JntArray(2);
+    hw.fake_position_.data.setZero();
+    model.SetLimits(2, -2, 2, 1);
+    rocos::PositionController ctrl;
+    REQUIRE(ctrl.SetHardware(&hw) == rocos::Result::NoError);
+    REQUIRE(ctrl.SetModel(&model) == rocos::Result::NoError);
+    REQUIRE(ctrl.SetReady() == rocos::Result::NoError);
+    rocos::JntArray q(2), dq(2);
+    q.data << .0005, -.0005;
+    dq.data << 1.01, -.5;
+    const int before = hw.set_position_count_;
+    CHECK(ctrl.UpdateCmd(q, dq) == rocos::Result::SpeedLimit);
+    dq(0) = std::numeric_limits<double>::quiet_NaN();
+    CHECK(ctrl.UpdateCmd(q, dq) == rocos::Result::ParameterNanOrInf);
+    CHECK(ctrl.UpdateCmd(q, rocos::JntArray(1)) == rocos::Result::UnmatchedJointsNumber);
+    CHECK(hw.set_position_count_ == before);
+    dq(0) = .5;
+    REQUIRE(ctrl.UpdateCmd(q, dq) == rocos::Result::NoError);
+    CHECK(hw.last_velocity_offset_.data.isApprox(dq.data));
+}
+
+TEST_CASE("Executor drops planned velocity when the controller changes the position reference") {
+    struct ModifiedPositionController : rocos::PositionController {
+        rocos::Result GenerateCmd(const rocos::Reference& reference,
+                                  rocos::JntArray& command) override {
+            const auto rc = PositionController::GenerateCmd(reference, command);
+            if (rc == rocos::Result::NoError) command(0) *= .5;
+            return rc;
+        }
+    };
+    FakeHardware hw;
+    FakeModel model;
+    ModifiedPositionController ctrl;
+    hw.fake_position_ = rocos::JntArray(1);
+    hw.fake_position_.data.setZero();
+    model.SetLimits(1, -2, 2, 2);
+    REQUIRE(ctrl.SetHardware(&hw) == rocos::Result::NoError);
+    REQUIRE(ctrl.SetModel(&model) == rocos::Result::NoError);
+    REQUIRE(ctrl.SetReady() == rocos::Result::NoError);
+    rocos::JntArray goal(1);
+    goal(0) = .5;
+    rocos::MoveJoint move(hw.fake_position_, goal, .5, 2, 10, .001);
+    REQUIRE(move.Reset() == rocos::Result::NoError);
+    rocos::Executor executor(&move, &ctrl, &hw);
+    for (int i = 0; i < 20; ++i) {
+        REQUIRE(executor.Update() == rocos::Result::NoError);
+        CHECK(hw.last_velocity_offset_.rows() == 0);
+    }
+    CHECK(hw.last_set_position_(0) > 0.);
 }

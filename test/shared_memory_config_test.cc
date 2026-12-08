@@ -431,3 +431,104 @@ TEST_CASE("Hardware converts independent position velocity torque and load PDO s
     REQUIRE(WIFEXITED(status));
     CHECK(WEXITSTATUS(status) == 0);
 }
+
+TEST_CASE("CSP position and signed 0x60B1 are published together, then cleared") {
+    BusFixture bus(2, 24);
+    for (int i = 0; i < 2; ++i) {
+        auto& slave = bus.master.ecatBus->slaves[i];
+        slave.output_var_num = 5;
+        BusFixture::descriptor(slave.output_vars[2], "target velocity", 16 + i * 12, 4);
+        slave.output_vars[2].index = 0x60ff;
+        BusFixture::descriptor(slave.output_vars[3], "Velocity Offset", 20 + i * 12, 4);
+        slave.output_vars[3].index = 0x60b1;
+        BusFixture::descriptor(slave.output_vars[4], "mode", 24 + i * 12, 1);
+    }
+    bus.master.setSlaveOutputVarValue<int32_t>(0, 3, 1234);
+    bus.master.setSlaveOutputVarValue<int32_t>(1, 3, 4321);
+    REQUIRE(bus.master.notifyClients());
+    rocos::HardwareConfig config;
+    for (int id : {0, 1}) {
+        rocos::Drive drive;
+        drive.id = id;
+        drive.joint_name = "joint_" + std::to_string(id);
+        drive.inputs.position_actual_value = "position";
+        drive.outputs.control_word = "control";
+        drive.outputs.target_position = "target";
+        drive.outputs.target_velocity = "target velocity";
+        drive.outputs.mode_of_operation = "mode";
+        if (id == 0) drive.outputs.velocity_offset = "Velocity Offset";
+        drive.transform.pos_per_unit = 1000.;
+        drive.transform.vel_per_unit = -100.;
+        drive.transform.ratio = 2.;
+        drive.transform.offset_pos_cnt = 123;
+        config.drives.push_back(drive);
+    }
+    {
+        rocos::Hardware hardware(config, bus.id);
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(0, 3) == 0);
+        // Disabled mapping is cleared, including values left by a previous process.
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(1, 3) == 0);
+        REQUIRE(hardware.SetJointBinding({1,0}) == rocos::Result::NoError);
+        hardware.SetMode(8);
+        rocos::JntArray q(2), dq(2);
+        q.data << .2, -.1;
+        dq.data << .3, -.5;
+        hardware.SetJointVelocity(0, .4);
+        hardware.SetPositionWithVelocityOffset(q, dq);
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(0, 1) == -77);
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(1, 1) == 523);
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(0, 3) == 100);
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(0, 2) == -80);
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(1, 3) == 0);
+        q(1) = .1;
+        dq(1) = 10.;
+        CHECK_THROWS(hardware.SetPositionWithVelocityOffset(q, dq));
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(0, 1) == -77);
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(0, 3) == 100);
+        dq(1) = .503;
+        hardware.SetPositionWithVelocityOffset(q, dq);
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(0, 3) == -101);
+        hardware.SetJointPosition(0, -.1);
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(0, 3) == 0);
+        hardware.SetPositionWithVelocityOffset(q, dq);
+        hardware.SetPosition(q);
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(0, 3) == 0);
+        hardware.SetPositionWithVelocityOffset(q, dq);
+        hardware.SetMode(10);
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(0, 3) == 0);
+        CHECK_THROWS(hardware.SetPositionWithVelocityOffset(q, dq));
+        hardware.SetMode(8);
+        hardware.SetPositionWithVelocityOffset(q, dq);
+        hardware.RequestSafetyStop();
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(0, 3) == 0);
+        CHECK(bus.master.getSlaveOutputVarValue<uint16_t>(0, 0) == 2);
+        hardware.SetPositionWithVelocityOffset(q, dq);
+        CHECK(bus.master.getSlaveOutputVarValue<int32_t>(0, 3) == 0);
+    }
+    rocos::EcatConfig::getInstance(bus.id)->disconnect();
+}
+
+TEST_CASE_FIXTURE(BusFixture, "Configured velocity offset must identify an independent PDO") {
+    rocos::Drive drive;
+    drive.id = 0;
+    drive.joint_name = "joint_0";
+    drive.outputs.target_position = "target";
+    SUBCASE("Missing mapping is rejected") {
+        drive.outputs.velocity_offset = "Velocity Offset";
+    }
+    SUBCASE("Position PDO cannot also be velocity offset") {
+        drive.outputs.velocity_offset = "target";
+    }
+    SUBCASE("Wrong object index is rejected even with correct name and size") {
+        auto& slave = master.ecatBus->slaves[0];
+        slave.output_var_num = 3;
+        descriptor(slave.output_vars[2], "Velocity Offset", 8, 4);
+        slave.output_vars[2].index = 0x60ff;
+        drive.outputs.velocity_offset = "Velocity Offset";
+    }
+    REQUIRE(master.notifyClients());
+    rocos::HardwareConfig config;
+    config.drives.push_back(drive);
+    CHECK_THROWS(rocos::Hardware(config, id));
+    rocos::EcatConfig::getInstance(id)->disconnect();
+}

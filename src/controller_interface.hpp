@@ -39,6 +39,11 @@ class ControllerInterface {
   virtual Result SetModel(ModelInterface* model) = 0;
   virtual Result GenerateCmd(const Reference& ref_in, JntArray& q_cmd) = 0; //TODO: 更新Cmd但是不发送
   virtual Result UpdateCmd(const JntArray& q_cmd) = 0; //TODO: 发送Cmd
+
+  // 位置控制器可消费规划速度，其他控制器保留原来的指令接口。
+  virtual Result UpdateCmd(const JntArray& q_cmd, const JntArray& /*velocity_ref*/) {
+    return UpdateCmd(q_cmd);
+  }
 };
 
 }  // namespace rocos

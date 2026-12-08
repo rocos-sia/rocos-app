@@ -33,6 +33,7 @@ public:
     Result SetModel(ModelInterface* model) override;
     Result GenerateCmd(const Reference& ref_in, JntArray& q_cmd) override;
     Result UpdateCmd(const JntArray& q_cmd) override;
+    Result UpdateCmd(const JntArray& q_cmd, const JntArray& velocity_ref) override;
 
 private:
     Result ValidatePositionCommand(const JntArray& q_cmd);

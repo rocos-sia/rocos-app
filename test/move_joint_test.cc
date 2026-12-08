@@ -281,3 +281,46 @@ TEST_CASE("MoveJoint 反向 — 暂停后Stop") {
 
     CHECK(data.back().q2 > 2.0);
 }
+
+TEST_CASE("MoveJoint analytic velocity follows position, pause, resume and stop") {
+    using namespace rocos;
+    JntArray start(3), goal(3);
+    start.data << .1, -.2, .3;
+    goal.data << .8, -.55, .3;
+    MoveJoint move(start, goal, .5, 2., 10., kDt);
+    REQUIRE(move.Reset() == Result::NoError);
+    Reference reference;
+    JntArray velocity;
+    auto previous = start;
+    JntArray last_velocity(3);
+    last_velocity.data.setZero();
+    auto advance = [&]() {
+        const Result result = move.GenerateRef(reference, velocity);
+        REQUIRE((result == Result::NoError || result == Result::PlanFinished));
+        const auto& position = std::get<JntArray>(reference);
+        REQUIRE(velocity.rows() == 3);
+        const double step_speed = (position(0) - previous(0)) / kDt;
+        // Trapezoidal integral agrees with the analytic derivatives at both endpoints.
+        CHECK(step_speed == doctest::Approx((last_velocity(0) + velocity(0)) / 2).epsilon(0.0001));
+        CHECK(velocity(1) == doctest::Approx(-.5 * velocity(0)));
+        CHECK(velocity(2) == 0.);
+        previous = position;
+        last_velocity = velocity;
+        return result;
+    };
+    for (int i = 0; i < 400; ++i) REQUIRE(advance() == Result::NoError);
+    REQUIRE(velocity(0) > 0.);
+    REQUIRE(move.Pause() == Result::NoError);
+    int steps = 0;
+    Result result;
+    do { result = advance(); } while (result == Result::NoError && ++steps < kMaxSteps);
+    REQUIRE(result == Result::PlanFinished);
+    CHECK(velocity.data.isZero());
+    REQUIRE(move.Resume() == Result::NoError);
+    for (int i = 0; i < 100; ++i) REQUIRE(advance() == Result::NoError);
+    REQUIRE(move.Stop() == Result::NoError);
+    steps = 0;
+    do { result = advance(); } while (result == Result::NoError && ++steps < kMaxSteps);
+    REQUIRE(result == Result::PlanFinished);
+    CHECK(velocity.data.isZero());
+}

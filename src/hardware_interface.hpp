@@ -47,6 +47,12 @@ class HardwareInterface : public DriveInterface,
 
   virtual bool Reset() = 0;
 
+  // 位置与 CSP 速度前馈来自同一控制周期；空速度表示清零。
+  virtual void SetPositionWithVelocityOffset(const JntArray& q, const JntArray& /*velocity*/) {
+    SetPosition(q);
+  }
+  virtual void ClearVelocityOffset() {}
+
   /// @brief 清除硬件/驱动报警。实现层应清除 Fault/Alarm，但不直接进入运动使能态。
   virtual Result ClearFault() {
     return Result::FunctionNotSupported;

@@ -588,3 +588,16 @@ TEST_CASE_FIXTURE(ConfigFixture, "Hardware transform rejects invalid scales in c
         }
     }
 }
+
+TEST_CASE_FIXTURE(ConfigFixture, "Velocity offset PDO mapping is optional and normalized") {
+    const auto app = composed();
+    const auto path = directory / "robots/talon/hardware.yaml";
+    auto yaml = YAML::LoadFile(path.string());
+    yaml["hardware"][0]["outputs"]["velocity_offset"] = "Velocity Offset";
+    write(path, yaml);
+    const auto config = rocos::AppConfig::load(app.string());
+    CHECK(config.robot.hardware->drives[0].outputs.velocity_offset == "Velocity Offset");
+    CHECK(config.robot.hardware->drives[1].outputs.velocity_offset.empty());
+    CHECK(config.effective["robot"]["hardware"][0]["outputs"]["velocity_offset"].as<std::string>()
+          == "Velocity Offset");
+}

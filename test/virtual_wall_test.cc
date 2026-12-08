@@ -50,10 +50,20 @@ public:
     ~FakeHardware() override {}
 
     rocos::JntArray GetPosition() override { return fake_position_; }
-    rocos::JntArray GetVelocity() override { return {}; }
+    rocos::JntArray GetVelocity() override {
+        rocos::JntArray velocity(fake_position_.rows());
+        velocity.data.setZero();
+        return velocity;
+    }
     rocos::JntArray GetTorque() override { return {}; }
     rocos::JntArray GetLoadTorque() override { return {}; }
     void SetPosition(const rocos::JntArray& q) override { last_set_position_ = q; }
+    rocos::JntArray last_velocity_offset_;
+    void SetPositionWithVelocityOffset(const rocos::JntArray& q,
+                                       const rocos::JntArray& velocity) override {
+        SetPosition(q);
+        last_velocity_offset_ = velocity;
+    }
     void SetVelocity(const rocos::JntArray&) override {}
     void SetTorque(const rocos::JntArray&) override {}
     void SetMode(int8_t mode) override {
@@ -732,6 +742,10 @@ TEST_CASE("VW - 包装 PositionController") {
     CHECK(guard.GenerateCmd(ref, q_cmd) == rocos::Result::NoError);
     CHECK(guard.UpdateCmd(q_cmd) == rocos::Result::NoError);
     CHECK(hw.set_mode_count_ == 1);
+    rocos::JntArray velocity(q_cmd.rows());
+    velocity.data.setConstant(.1);
+    CHECK(guard.UpdateCmd(q_cmd, velocity) == rocos::Result::NoError);
+    CHECK(hw.last_velocity_offset_.data.isApprox(velocity.data));
 }
 
 TEST_CASE("VW - FK 失败时不拦截") {

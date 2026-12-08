@@ -131,6 +131,10 @@ Result PositionController::GenerateCmd(const Reference& ref_in, JntArray& q_cmd)
 }
 
 Result PositionController::UpdateCmd(const JntArray& input) {
+    return UpdateCmd(input, {});
+}
+
+Result PositionController::UpdateCmd(const JntArray& input, const JntArray& velocity_ref) {
     if (hardware_ == nullptr) {
         return Result::ParameterPointerEqualsNullptr;
     }
@@ -143,9 +147,22 @@ Result PositionController::UpdateCmd(const JntArray& input) {
         return valid;
     }
 
-    // 校验通过后记录本周期指令，作为下一周期指令速度校验的基线
-    q_last_cmd_ = q_cmd;
-    has_last_cmd_ = true;
+    // 硬件联动修正位置时，不再使用原轨迹速度。
+    const bool use_velocity = velocity_ref.rows() &&
+                              q_cmd.data.isApprox(input.data, 0.0);
+    if (use_velocity) {
+        if (velocity_ref.rows() != q_cmd.rows()) return Result::UnmatchedJointsNumber;
+        const auto& limits = model_->GetVelocityLimit();
+        for (unsigned int i = 0; i < velocity_ref.rows(); ++i) {
+            const double speed = std::abs(velocity_ref(i));
+            if (!std::isfinite(speed)) return Result::ParameterNanOrInf;
+            if (speed > limits(i) + 1e-9) {
+                emitLogEvent(LogEventType::VelocityLimit, LogModule::PositionController,
+                             static_cast<int>(Result::SpeedLimit), i, speed, 0, limits(i));
+                return Result::SpeedLimit;
+            }
+        }
+    }
 
     // 首次调用时切换伺服模式为 CSP (Cyclic Synchronous Position, mode=8)
     if (!mode_set_) {
@@ -153,7 +170,14 @@ Result PositionController::UpdateCmd(const JntArray& input) {
         mode_set_ = true;
     }
 
-    hardware_->SetPosition(q_cmd);
+    if (use_velocity)
+        hardware_->SetPositionWithVelocityOffset(q_cmd, velocity_ref);
+    else
+        hardware_->SetPositionWithVelocityOffset(q_cmd, {});
+
+    // 仅在成功下发后更新下一周期的位置指令校验基线。
+    q_last_cmd_ = q_cmd;
+    has_last_cmd_ = true;
     return Result::NoError;
 }
 

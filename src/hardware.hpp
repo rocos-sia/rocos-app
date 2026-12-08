@@ -123,6 +123,7 @@ struct Drive {
         std::string target_velocity;
         std::string target_torque;
         std::string digital_outputs;             // 数字输出（DO）
+        std::string velocity_offset;             // 可选 0x60B1:00（CSP 速度前馈）
     } outputs;
 
 };
@@ -221,6 +222,8 @@ public:
     JntArray GetTorque() override;
     JntArray GetLoadTorque() override;
     void SetPosition(const JntArray& q) override;
+    void SetPositionWithVelocityOffset(const JntArray& q, const JntArray& velocity) override;
+    void ClearVelocityOffset() override;
     void SetVelocity(const JntArray& q_dot) override;
     void SetTorque(const JntArray& tau) override;
     void SetMode(int8_t mode) override;
@@ -289,6 +292,12 @@ private:
     std::atomic<bool> safety_stop_{false};
     mutable std::mutex output_mutex_;
     OutputSnapshot output_snapshot_;
+    std::vector<int32_t> velocity_offset_counts_;
+    bool has_velocity_offset_{false};
+    void clearVelocityOffsetsLocked();
+    void clearJointVelocityOffset(int32_t id);
+    void writeJointMode(int32_t id, int8_t mode);
+    int32_t velocityOffsetToCnt(const Drive& drive, double velocity) const;
 
     struct MimicDrive {
         int32_t id;
@@ -298,6 +307,7 @@ private:
     };
     std::vector<MimicDrive> mimic_drives_;
     void writeJointPosition(int32_t id, double pos);
+    void writeCoupledJointPosition(int32_t id, double pos);
 
     /// @brief 从 YAML 文件加载硬件配置
     static HardwareConfig loadFromYAML(const std::string& yaml_file_path);
@@ -337,6 +347,8 @@ private:
         PdoEntry<int8_t> mode_of_operation;
         PdoEntry<int32_t> target_position;
         PdoEntry<int32_t> target_velocity;
+        PdoEntry<int32_t> velocity_offset;
+        bool velocity_offset_enabled{false};
         PdoEntry<int16_t> target_torque;
         PdoEntry<int32_t> digital_outputs;
     };

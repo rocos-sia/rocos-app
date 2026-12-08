@@ -6,6 +6,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cerrno>
 #include <ctime>
@@ -149,6 +150,7 @@ Drive Hardware::parseDrive(const YAML::Node& node) {
         d.outputs.mode_of_operation = yamlGetStr(out, "mode_of_operation");
         d.outputs.target_position   = yamlGetStr(out, "target_position");
         d.outputs.target_velocity   = yamlGetStr(out, "target_velocity");
+        d.outputs.velocity_offset   = yamlGetStr(out, "velocity_offset");
         d.outputs.target_torque     = yamlGetStr(out, "target_torque");
         d.outputs.digital_outputs   = yamlGetStr(out, "digital_outputs");
     }
@@ -242,6 +244,8 @@ Hardware::Hardware(const HardwareConfig& config, int ecat_id, uint32_t cycle_tim
     // 5. 初始化阶段：一次性解析所有 PDO 变量名 → 缓存索引
     //    运行阶段通过缓存索引读写，不再有字符串查找开销
     buildPDOCache();
+    velocity_offset_counts_.resize(config_.drives.size());
+    ClearVelocityOffset();
 
     // 6. 初始化 CiA 402 状态机（与 drive_pdo_cache_ 并行，同一索引）
     drive_sm_state_.resize(config_.drives.size());
@@ -273,6 +277,7 @@ Hardware::~Hardware() {
     if (sm_thread_ && sm_thread_->joinable()) {
         sm_thread_->join();
     }
+    try { ClearVelocityOffset(); } catch (...) {}
     // EcatConfig 是单例，不由 Hardware 管理生命周期
 }
 
@@ -309,11 +314,12 @@ uint32_t Hardware::GetDt() const {
 }
 
 bool Hardware::Reset() {
-
-  return true;
+    ClearVelocityOffset();
+    return true;
 }
 
 Result Hardware::ClearFault() {
+    ClearVelocityOffset();
     for (const auto& drive : config_.drives) {
         const auto idx = getDriveIdx(drive.id);
         if (idx < 0) {
@@ -449,8 +455,70 @@ JntArray Hardware::GetLoadTorque() {
 }
 
 void Hardware::SetPosition(const JntArray& q) {
+    SetPositionWithVelocityOffset(q, {});
+}
+
+int32_t Hardware::velocityOffsetToCnt(const Drive& drive, double velocity) const {
+    const double scale = drive.transform.vel_per_unit * drive.transform.ratio;
+    const double raw = std::round(velocity * scale);
+    if (!std::isfinite(velocity) || !std::isfinite(scale) || scale == 0 ||
+        !std::isfinite(drive.limit.vel) || std::abs(velocity) > drive.limit.vel + 1e-9 ||
+        !std::isfinite(raw) || raw < std::numeric_limits<int32_t>::min() ||
+        raw > std::numeric_limits<int32_t>::max())
+        throw std::out_of_range("Invalid velocity offset or velocity transform");
+    return static_cast<int32_t>(raw);
+}
+
+void Hardware::clearVelocityOffsetsLocked() {
+    for (auto& cache : drive_pdo_cache_)
+        if (cache.velocity_offset) cache.velocity_offset.write(0);
+}
+
+void Hardware::ClearVelocityOffset() {
+    if (!has_velocity_offset_) return;
+    std::lock_guard<std::mutex> lock(output_mutex_);
+    clearVelocityOffsetsLocked();
+}
+
+void Hardware::clearJointVelocityOffset(int32_t id) {
+    const auto idx = getDriveIdx(id);
+    if (idx < 0 || !has_velocity_offset_) return;
+    std::lock_guard<std::mutex> lock(output_mutex_);
+    auto& cache = drive_pdo_cache_[static_cast<size_t>(idx)];
+    if (cache.velocity_offset) cache.velocity_offset.write(0);
+}
+
+void Hardware::SetPositionWithVelocityOffset(const JntArray& q, const JntArray& velocity) {
     if (safety_stop_.load()) return;
     std::lock_guard<std::mutex> lock(output_mutex_);
+    if (safety_stop_.load()) return;
+    if (has_velocity_offset_) {
+        if (velocity.rows() &&
+            (velocity.rows() != q.rows() || velocity.rows() != ModelJointCount() ||
+             output_snapshot_.mode != 8))
+            throw std::invalid_argument("Velocity offset requires a complete CSP position command");
+        std::fill(velocity_offset_counts_.begin(), velocity_offset_counts_.end(), 0);
+        if (velocity.rows()) {
+            for (size_t i = 0; i < ModelJointCount(); ++i) {
+                const auto id = DriveIdByModelIndex(i);
+                const auto idx = getDriveIdx(id);
+                if (idx < 0) throw std::invalid_argument("Velocity offset drive binding missing");
+                if (std::any_of(mimic_drives_.begin(), mimic_drives_.end(),
+                                [id](const auto& mimic) { return mimic.id == id; }))
+                    continue;
+                if (drive_pdo_cache_[idx].velocity_offset_enabled)
+                    velocity_offset_counts_[idx] = velocityOffsetToCnt(config_.drives[idx], velocity(i));
+                for (const auto& mimic : mimic_drives_) {
+                    if (mimic.source_id != id) continue;
+                    const auto target = getDriveIdx(mimic.id);
+                    if (target < 0) throw std::invalid_argument("Velocity offset mimic binding missing");
+                    if (drive_pdo_cache_[target].velocity_offset_enabled)
+                        velocity_offset_counts_[target] = velocityOffsetToCnt(config_.drives[target],
+                                                                             mimic.multiplier * velocity(i));
+                }
+            }
+        }
+    }
     // 全轴及联动目标预检完成后再发布 PDO，拒绝时保留上一完整输出。
     for (size_t i = 0; i < ModelJointCount() && i < q.rows(); ++i) {
         const auto id = DriveIdByModelIndex(i);
@@ -460,7 +528,12 @@ void Hardware::SetPosition(const JntArray& q) {
                 unitToCnt(*findDriveById(mimic.id), mimic.multiplier * q(i) + mimic.offset);
     }
     for (size_t i = 0; i < ModelJointCount() && i < q.rows(); ++i) {
-        SetJointPosition(DriveIdByModelIndex(i), q(i));
+        writeCoupledJointPosition(DriveIdByModelIndex(i), q(i));
+    }
+    if (has_velocity_offset_) {
+        for (size_t i = 0; i < drive_pdo_cache_.size(); ++i)
+            if (drive_pdo_cache_[i].velocity_offset)
+                drive_pdo_cache_[i].velocity_offset.write(velocity_offset_counts_[i]);
     }
     output_snapshot_.position=q;
 }
@@ -483,14 +556,16 @@ void Hardware::SetTorque(const JntArray& tau) {
 void Hardware::SetMode(int8_t mode) {
     if (safety_stop_.load()) return;
     std::lock_guard<std::mutex> lock(output_mutex_);
+    clearVelocityOffsetsLocked();
     output_snapshot_.mode=mode;
     for (auto& drive : config_.drives) {
-        SetJointMode(drive.id, mode);
+        writeJointMode(drive.id, mode);
     }
 }
 
 void Hardware::SetEnabled() {
     if (safety_stop_.load()) return;
+    ClearVelocityOffset();
     setDriverStates(0, drive_sm_state_.size(), DriveState::OperationEnabled);
 }
 
@@ -597,6 +672,26 @@ std::optional<double> Hardware::readJointSensorTorque(size_t drive_index) const 
 }
 
 void Hardware::SetJointPosition(int32_t id, double pos) {
+    if (safety_stop_.load()) return;
+    std::lock_guard<std::mutex> lock(output_mutex_);
+    if (safety_stop_.load()) return;
+    for (const auto& mimic : mimic_drives_)
+        if (mimic.id == id) return;
+    writeCoupledJointPosition(id, pos);
+    // 单轴位置命令不包含速度参考，清零被写入的轴及其联动轴。
+    for (size_t i = 0; i < config_.drives.size(); ++i) {
+        const auto drive_id = config_.drives[i].id;
+        if (drive_id == id || std::any_of(mimic_drives_.begin(), mimic_drives_.end(),
+                [id, drive_id](const auto& mimic) {
+                    return mimic.source_id == id && mimic.id == drive_id;
+                })) {
+            auto& cache = drive_pdo_cache_[i];
+            if (cache.velocity_offset) cache.velocity_offset.write(0);
+        }
+    }
+}
+
+void Hardware::writeCoupledJointPosition(int32_t id, double pos) {
     for (const auto& mimic : mimic_drives_)
         if (mimic.id == id) return;
     const auto* drive = findDriveById(id);
@@ -640,6 +735,14 @@ void Hardware::SetJointTorque(int32_t id, double tau) {
 }
 
 void Hardware::SetJointMode(int32_t id, int8_t mode) {
+    std::lock_guard<std::mutex> lock(output_mutex_);
+    const auto index = getDriveIdx(id);
+    if (index >= 0 && drive_pdo_cache_[index].velocity_offset)
+        drive_pdo_cache_[index].velocity_offset.write(0);
+    writeJointMode(id, mode);
+}
+
+void Hardware::writeJointMode(int32_t id, int8_t mode) {
     auto idx = getDriveIdx(id);
     if (idx < 0) return;
     const auto& cache = drive_pdo_cache_[static_cast<size_t>(idx)];
@@ -874,12 +977,14 @@ void Hardware::SetJointEnabled(int32_t id) {
     if (safety_stop_.load()) return;
     auto idx = getDriveIdx(id);
     if (idx < 0) return;
+    clearJointVelocityOffset(id);
     setDriverState(static_cast<size_t>(idx), DriveState::OperationEnabled);
 }
 
 void Hardware::SetJointDisabled(int32_t id) {
     auto idx = getDriveIdx(id);
     if (idx < 0) return;
+    clearJointVelocityOffset(id);
     setDriverState(static_cast<size_t>(idx), DriveState::SwitchOnDisabled);
 }
 
@@ -1188,6 +1293,33 @@ void Hardware::buildPDOCache() {
             cache.target_position = PdoEntry<int32_t>::output(*ec_ptr_, sid, drive.outputs.target_position);
         if (!drive.outputs.target_velocity.empty())
             cache.target_velocity = PdoEntry<int32_t>::output(*ec_ptr_, sid, drive.outputs.target_velocity);
+        if (!drive.outputs.velocity_offset.empty()) {
+            const auto& name = drive.outputs.velocity_offset;
+            if (name == drive.outputs.target_position || name == drive.outputs.target_velocity ||
+                name == drive.outputs.target_torque || name == drive.outputs.control_word ||
+                name == drive.outputs.mode_of_operation || name == drive.outputs.digital_outputs)
+                throw std::invalid_argument("Velocity Offset must use a distinct output PDO: " + drive.joint_name);
+            cache.velocity_offset = PdoEntry<int32_t>::output(*ec_ptr_, sid, name);
+            if (!cache.velocity_offset)
+                throw std::invalid_argument("Configured Velocity Offset PDO missing: " + drive.joint_name);
+            const auto var = ec_ptr_->findSlaveOutputVarIdByName(sid, name);
+            const auto& descriptor = ec_ptr_->ecatBus->slaves[sid].output_vars[var];
+            if (descriptor.index && (descriptor.index != 0x60b1 || descriptor.sub_index != 0))
+                throw std::invalid_argument("Velocity Offset must map to 0x60B1:00: " + drive.joint_name);
+            cache.velocity_offset_enabled = true;
+        } else if (sid >= 0 && sid < ec_ptr_->ecatBus->slave_num) {
+            // 存在物理 0x60B1 映射但 YAML 未启用时也要清零，避免沿用旧进程的输出。
+            const auto& slave = ec_ptr_->ecatBus->slaves[sid];
+            for (int j = 0; j < slave.output_var_num; ++j) {
+                const auto& descriptor = slave.output_vars[j];
+                if (descriptor.index != 0x60b1 || descriptor.sub_index != 0) continue;
+                cache.velocity_offset = PdoEntry<int32_t>::output(*ec_ptr_, sid, descriptor.name);
+                if (!cache.velocity_offset)
+                    throw std::invalid_argument("Cannot clear inactive Velocity Offset PDO: " + drive.joint_name);
+                break;
+            }
+        }
+        has_velocity_offset_ = has_velocity_offset_ || bool(cache.velocity_offset);
         if (!drive.outputs.target_torque.empty())
             cache.target_torque = PdoEntry<int16_t>::output(*ec_ptr_, sid, drive.outputs.target_torque);
         if (!drive.outputs.digital_outputs.empty())
@@ -1306,6 +1438,8 @@ void Hardware::RequestSafetyStop() noexcept {
     // 独立监督线程只发布 CiA402 Quick Stop，不等待主站或驱动确认。
     for (auto& cache:drive_pdo_cache_)
         if (cache.control_word) cache.control_word.write(0x0002);
+    // Quick Stop 先发布，再清零前馈，防止控制线程保留非零输出。
+    try { ClearVelocityOffset(); } catch (...) {}
 }
 OutputSnapshot Hardware::GetOutputSnapshot() const {
     std::lock_guard<std::mutex> lock(output_mutex_);

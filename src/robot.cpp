@@ -434,6 +434,10 @@ namespace rocos {
       emitLogEvent(LogEventType::EnteredError, LogModule::Robot, 0);
       {
         std::lock_guard<std::mutex> lock(mtx_);
+        if (hardware) {
+          try { hardware->ClearVelocityOffset(); }
+          catch (...) { hardware->RequestSafetyStop(); }
+        }
         if (motion) {
           if (auto* servo = dynamic_cast<MoveServo*>(motion.get())) {
               last_servo_status_ = servo->GetStatus();

@@ -32,6 +32,12 @@ class MotionInterface {
 
   virtual Result GenerateRef(Reference& ref_out) = 0;
 
+  // 同一次规划推进的可选关节速度参考；空数组表示没有速度前馈。
+  virtual Result GenerateRef(Reference& ref_out, JntArray& velocity_ref) {
+    velocity_ref.resize(0);
+    return GenerateRef(ref_out);
+  }
+
   /// @brief 校验参数并初始化规划（合并 support + Reset）
   /// @return NoError=成功启动, PlanFinished=已到位无需运动, <0=错误
   virtual Result Reset() = 0;

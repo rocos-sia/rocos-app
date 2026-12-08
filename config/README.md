@@ -78,6 +78,20 @@ transform:
 旧字段 `mv_per_nm` 会被拒绝。缺少标定或 PDO 时，`GetJointSensorTorque()` 返回空值。
 比例必须有限且非零，允许负比例表示方向反转。直接构造 C++ `Drive` 时各比例初值为 `1.0`，应显式设置所需比例；速度继承位置比例由 YAML 解析完成。
 
+MoveJ 的 CSP 速度前馈可按轴启用。在已映射 `0x60B1:00`（DINT）的硬件 YAML 中增加：
+
+```yaml
+outputs:
+  target_position: Target Position
+  target_velocity: Target Velocity
+  velocity_offset: Velocity Offset
+```
+
+`velocity_offset` 默认为空；配置后必须能找到对应的 32 位输出 PDO。
+它使用同周期的解析规划速度，换算为 `round(dq * vel_per_unit * ratio)`，
+不包含位置零点。MoveHold、普通位置命令、模式切换、下使能及停止时会清零此输出。
+`target_velocity` 仍独立对应 `0x60FF`。
+
 旧 YAML 字段 `cnt_per_unit` 已更名为 `pos_per_unit`，使用旧字段会拒绝加载。
 迁移时需按传感器实际单位设置负载力矩比例；它不再复用驱动器力矩比例或位置零点/传动比。
 HTTP `joint_infos` 同步返回 `pos_per_unit`、`vel_per_unit`、`torque_per_unit`、
