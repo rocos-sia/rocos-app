@@ -16,20 +16,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv_file", type=Path)
     parser.add_argument("image", type=Path)
-    parser.add_argument("--title", default="Right arm · measured torque vs. identified gravity")
+    parser.add_argument("--title", help="Override the title inferred from the arm in the CSV")
     args = parser.parse_args()
 
-    joints = {f"Right_Joint{i}": [] for i in range(1, 8)}
+    joints = {}
     with args.csv_file.open(newline="", encoding="utf-8") as stream:
         reader = csv.DictReader(stream)
         has_drive_torque = 'drive_torque_nm' in (reader.fieldnames or [])
         for row in reader:
-            joints[row["joint"]].append(row)
-    if any(not rows for rows in joints.values()):
-        parser.error("expected samples for all seven right-arm joints")
+            joints.setdefault(row["joint"], []).append(row)
+    arm = next(iter(joints), "").partition("_")[0]
+    joint_names = [f"{arm}_Joint{i}" for i in range(1, 8)]
+    if arm not in {"Left", "Right"} or set(joints) != set(joint_names):
+        parser.error("expected samples for all seven joints of one arm")
 
     fig, axes = plt.subplots(4, 2, figsize=(12, 8), sharex=True, layout="constrained")
-    for (name, rows), ax in zip(joints.items(), axes.flat):
+    for name, ax in zip(joint_names, axes.flat):
+        rows = joints[name]
         times = [float(row["time_s"]) for row in rows]
         measured = [float(row["sensor_nm"]) for row in rows]
         predicted = [float(row["model_gravity_nm"]) for row in rows]
@@ -61,7 +64,8 @@ def main():
     for ax in (axes[3, 0], axes[2, 1]):
         ax.set_xlabel("Time (s)")
         ax.tick_params(labelbottom=True)
-    fig.suptitle(args.title, fontweight="bold")
+    title = args.title or f"{arm} arm · measured torque vs. identified gravity"
+    fig.suptitle(title, fontweight="bold")
     fig.savefig(args.image, dpi=150, bbox_inches="tight")
 
 

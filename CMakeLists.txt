@@ -28,7 +28,7 @@ find_package(LibArchive REQUIRED)
 find_package(OpenSSL REQUIRED)
 
 # CMake VERSION 仅接受数字；完整 SemVer 版本单独拼接。
-set(ROCOS_APP_VERSION_PRERELEASE "rc.19")
+set(ROCOS_APP_VERSION_PRERELEASE "rc.20")
 set(ROCOS_APP_VERSION_FULL "${PROJECT_VERSION}")
 if(NOT ROCOS_APP_VERSION_PRERELEASE STREQUAL "")
     string(APPEND ROCOS_APP_VERSION_FULL "-${ROCOS_APP_VERSION_PRERELEASE}")
@@ -227,8 +227,11 @@ add_executable(dynamicsIdMain examples/dynamics_id/dynamics_id_main.cc)
 target_link_libraries(dynamicsIdMain PRIVATE identification_hardware gflags::gflags)
 add_executable(jointImpedanceVelocityMain examples/dynamics_id/joint_impedance_main.cc)
 target_link_libraries(jointImpedanceVelocityMain PRIVATE identified_joint_impedance gflags::gflags)
-add_executable(rightArmTorqueCompareMain examples/dynamics_id/right_arm_torque_compare_main.cc)
-target_link_libraries(rightArmTorqueCompareMain PRIVATE identified_joint_impedance gflags::gflags)
+foreach(arm IN ITEMS left right)
+    add_executable(${arm}ArmTorqueCompareMain examples/dynamics_id/arm_torque_compare_main.cc)
+    target_link_libraries(${arm}ArmTorqueCompareMain PRIVATE identified_joint_impedance gflags::gflags)
+endforeach()
+target_compile_definitions(leftArmTorqueCompareMain PRIVATE ROCOS_TORQUE_COMPARE_LEFT)
 
 
 # rocos_app convenience target (no protocol - replaced by HTTP server in robot library)
