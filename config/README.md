@@ -78,6 +78,21 @@ transform:
 旧字段 `mv_per_nm` 会被拒绝。缺少标定或 PDO 时，`GetJointSensorTorque()` 返回空值。
 比例必须有限且非零，允许负比例表示方向反转。直接构造 C++ `Drive` 时各比例初值为 `1.0`，应显式设置所需比例；速度继承位置比例由 YAML 解析完成。
 
+CSP 指令位置微分速度前馈默认关闭，可逐轴启用：
+
+```yaml
+velocity_feedforward: true
+outputs:
+  target_position: Target Position
+  target_velocity: Target Velocity
+  velocity_offset: Velocity Offset
+```
+
+开启时需要 ENI 中已映射 `0x60B1:00`（DINT）。`SetPosition` 使用连续主站周期的最终
+浮点位置指令差分，按主站标称周期计算速度，写入 `round(dq * vel_per_unit * ratio)`。
+首次、断周期、模式切换和停止时清零并重建微分基准。同一周期重复位置指令不推进前一周期基线。
+关闭时，已映射的 0x60B1 持续发零。未映射时兼容旧设备。
+
 旧 YAML 字段 `cnt_per_unit` 已更名为 `pos_per_unit`，使用旧字段会拒绝加载。
 迁移时需按传感器实际单位设置负载力矩比例；它不再复用驱动器力矩比例或位置零点/传动比。
 HTTP `joint_infos` 同步返回 `pos_per_unit`、`vel_per_unit`、`torque_per_unit`、

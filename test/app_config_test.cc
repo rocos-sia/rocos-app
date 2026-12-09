@@ -588,3 +588,29 @@ TEST_CASE_FIXTURE(ConfigFixture, "Hardware transform rejects invalid scales in c
         }
     }
 }
+
+TEST_CASE_FIXTURE(ConfigFixture, "Velocity feedforward is optional and explicit per drive") {
+    const auto app = composed();
+    const auto path = directory / "robots/talon/hardware.yaml";
+    auto yaml = YAML::LoadFile(path.string());
+    auto joint = yaml["hardware"][0];
+    SUBCASE("Absent switch means off") {
+        const auto config = rocos::AppConfig::load(app.string());
+        CHECK_FALSE(config.robot.hardware->drives[0].velocity_feedforward);
+        CHECK(config.robot.hardware->drives[0].outputs.velocity_offset.empty());
+    }
+    SUBCASE("Only explicitly enabled drive gets feedforward") {
+        joint["velocity_feedforward"] = true;
+        joint["outputs"]["velocity_offset"] = "Velocity Offset";
+        write(path, yaml);
+        const auto config = rocos::AppConfig::load(app.string());
+        CHECK(config.robot.hardware->drives[0].velocity_feedforward);
+        CHECK(config.robot.hardware->drives[0].outputs.velocity_offset == "Velocity Offset");
+        CHECK_FALSE(config.robot.hardware->drives[1].velocity_feedforward);
+    }
+    SUBCASE("Enabled without offset mapping is rejected") {
+        joint["velocity_feedforward"] = true;
+        write(path, yaml);
+        CHECK_THROWS(rocos::AppConfig::load(app.string()));
+    }
+}

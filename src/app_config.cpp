@@ -310,14 +310,15 @@ Node hardwareConfig(const Node& list, const std::string& where) {
         require(ids.insert({type, id}).second, at + ": duplicate hardware id");
         Node defaults(YAML::NodeType::Map);
         if (type == "driver") {
-            keys(node, {"id", "type", "joint_name", "torque_source", "limit", "transform", "inputs", "outputs"}, at);
+            keys(node, {"id", "type", "joint_name", "torque_source", "limit", "transform", "inputs", "outputs", "velocity_feedforward"}, at);
             require(joints.insert(string(node, "joint_name", at)).second, at + ": duplicate joint_name");
             defaults = YAML::Load(R"(
 torque_source: load_torque
+velocity_feedforward: false
 limit: {lower: -2.71, upper: 2.71, vel: 3.0, acc: 10.0, jerk: 150.0, effort: 30.0, deceleration: 0.0, velocity_offset: 0.0, torque_rate: 200.0, following_error: 0.0}
 transform: {ratio: 1.0, offset_pos_cnt: 0, pos_per_unit: 1.0, vel_per_unit: 1.0, torque_per_unit: 1.0, load_torque_per_unit: 1.0, user_unit_name: rad}
 inputs: {status_word: '', position_actual_value: '', velocity_actual_value: '', torque_actual_value: '', load_torque_value: '', secondary_position_value: '', digital_inputs: '', digital_outputs: ''}
-outputs: {control_word: '', mode_of_operation: '', target_position: '', target_velocity: '', target_torque: '', digital_outputs: ''}
+outputs: {control_word: '', mode_of_operation: '', target_position: '', target_velocity: '', target_torque: '', digital_outputs: '', velocity_offset: ''}
 )");
         } else if (type == "ft_sensor") {
             keys(node, {"id", "type", "inputs", "offset"}, at);
@@ -359,6 +360,9 @@ outputs: {control_word: '', mode_of_operation: '', target_position: '', target_v
             }
         if (type == "driver") {
             choice(node, "torque_source", {"load_torque", "secondary_position"}, at);
+            if (node["velocity_feedforward"].as<bool>())
+                require(!node["outputs"]["velocity_offset"].as<std::string>().empty(),
+                        at + ": velocity_feedforward requires outputs.velocity_offset");
             const auto limit = node["limit"], transform = node["transform"];
             require(number(limit, "lower", at) <= number(limit, "upper", at), at + ": lower exceeds upper");
             for (auto key : {"vel", "acc", "jerk", "effort", "deceleration", "velocity_offset", "torque_rate", "following_error"})

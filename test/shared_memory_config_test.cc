@@ -431,3 +431,107 @@ TEST_CASE("Hardware converts independent position velocity torque and load PDO s
     REQUIRE(WIFEXITED(status));
     CHECK(WEXITSTATUS(status) == 0);
 }
+
+TEST_CASE("CSP position difference feeds only selected Velocity Offset PDO") {
+    BusFixture bus(2, 40);
+    auto& master = bus.master;
+    for (int i = 0; i < 2; ++i) {
+        auto& slave = master.ecatBus->slaves[i];
+        slave.output_var_num = 5;
+        bus.descriptor(slave.output_vars[2], "target velocity", 17 + i * 12, 4);
+        slave.output_vars[2].index = 0x60ff;
+        bus.descriptor(slave.output_vars[3], "Velocity Offset", 21 + i * 12, 4);
+        slave.output_vars[3].index = 0x60b1;
+        bus.descriptor(slave.output_vars[4], "mode", 25 + i * 12, 1);
+        master.setSlaveOutputVarValue<int32_t>(i, 3, 1234);
+    }
+    REQUIRE(master.notifyClients());
+    rocos::HardwareConfig config;
+    for (int i = 0; i < 2; ++i) {
+        rocos::Drive drive;
+        drive.id = i;
+        drive.joint_name = "joint_" + std::to_string(i);
+        drive.inputs.status_word = "status";
+        drive.inputs.position_actual_value = "position";
+        drive.outputs.control_word = "control";
+        drive.outputs.target_position = "target";
+        drive.outputs.target_velocity = "target velocity";
+        drive.outputs.mode_of_operation = "mode";
+        drive.transform.pos_per_unit = 1000;
+        drive.transform.vel_per_unit = -100;
+        drive.transform.ratio = 2;
+        drive.transform.offset_pos_cnt = 123;
+        drive.limit.vel = 3;
+        if (i == 0) {
+            drive.velocity_feedforward = true;
+            drive.outputs.velocity_offset = "Velocity Offset";
+        }
+        config.drives.push_back(drive);
+    }
+    {
+        rocos::Hardware hardware(config, bus.id);
+        REQUIRE(hardware.SetJointBinding({1, 0}) == rocos::Result::NoError);
+        hardware.SetMode(8);
+        auto offset = [&](int i) { return master.getSlaveOutputVarValue<int32_t>(i, 3); };
+        CHECK(offset(0) == 0);
+        CHECK(offset(1) == 0);
+        rocos::JntArray q(2);
+        q.data << .2, -.1;
+        master.ecatBus->timestamp = 1000;
+        hardware.SetPosition(q);
+        CHECK(offset(0) == 0);
+        master.ecatBus->timestamp = 2000;
+        q(1) += .0005;
+        q(0) += .0005;
+        hardware.SetPosition(q);
+        CHECK(offset(0) == -100);
+        CHECK(offset(1) == 0);
+        q(1) += .00025;
+        hardware.SetPosition(q);
+        CHECK(offset(0) == -150);
+        hardware.SetPosition(q);
+        CHECK(offset(0) == -150);
+        master.ecatBus->timestamp = 3000;
+        q(1) += .0005;
+        hardware.SetPosition(q);
+        CHECK(offset(0) == -100);
+        hardware.SetJointVelocity(0, .4);
+        CHECK(master.getSlaveOutputVarValue<int32_t>(0, 2) == -80);
+        CHECK(offset(0) == -100);
+        master.ecatBus->timestamp = 6000;
+        hardware.SetPosition(q);
+        CHECK(offset(0) == 0);
+        master.ecatBus->timestamp = 7000;
+        auto invalid = q;
+        invalid(1) += .01;
+        const auto position = master.getSlaveOutputVarValue<int32_t>(0, 1);
+        CHECK_THROWS_AS(hardware.SetPosition(invalid), std::out_of_range);
+        CHECK(master.getSlaveOutputVarValue<int32_t>(0, 1) == position);
+        CHECK(offset(0) == 0);
+        q(1) += .0005;
+        hardware.SetPosition(q);
+        CHECK(offset(0) == -100);
+        hardware.SetMode(10);
+        CHECK(offset(0) == 0);
+        hardware.SetPosition(q);
+        CHECK(offset(0) == 0);
+        hardware.SetMode(8);
+        hardware.SetPosition(q);
+        CHECK(offset(0) == 0);
+        master.ecatBus->timestamp = 8000;
+        q(1) += .0005;
+        hardware.SetPosition(q);
+        CHECK(offset(0) == -100);
+        master.ecatBus->timestamp = 9000;
+        hardware.SetPosition(q);
+        CHECK(offset(0) == 0);
+        master.ecatBus->timestamp = 10000;
+        q(1) += .0005;
+        hardware.SetPosition(q);
+        CHECK(offset(0) == -100);
+        hardware.RequestSafetyStop();
+        CHECK(offset(0) == 0);
+        CHECK(master.getSlaveOutputVarValue<uint16_t>(0, 0) == 2);
+    }
+    rocos::EcatConfig::getInstance(bus.id)->disconnect();
+}

@@ -47,6 +47,9 @@ class HardwareInterface : public DriveInterface,
 
   virtual bool Reset() = 0;
 
+  // 清零 CSP 速度前馈并重置指令微分基准；无映射的硬件可忽略。
+  virtual void ClearVelocityOffset() {}
+
   /// @brief 清除硬件/驱动报警。实现层应清除 Fault/Alarm，但不直接进入运动使能态。
   virtual Result ClearFault() {
     return Result::FunctionNotSupported;
