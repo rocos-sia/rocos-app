@@ -29,6 +29,7 @@ public:
 
     bool Reset() override;
     Result SetReady() override;
+    Result PrimePreparedHold(const JntArray& hold, bool enabled=false);
     Result SetHardware(HardwareInterface* hardware) override;
     Result SetModel(ModelInterface* model) override;
     Result GenerateCmd(const Reference& ref_in, JntArray& q_cmd) override;

@@ -588,3 +588,50 @@ TEST_CASE_FIXTURE(ConfigFixture, "Hardware transform rejects invalid scales in c
         }
     }
 }
+
+TEST_CASE_FIXTURE(ConfigFixture, "Velocity feedforward is optional and explicit per drive") {
+    const auto app = composed();
+    const auto path = directory / "robots/talon/hardware.yaml";
+    auto yaml = YAML::LoadFile(path.string());
+    auto joint = yaml["hardware"][0];
+    SUBCASE("Absent switch means off") {
+        const auto config = rocos::AppConfig::load(app.string());
+        CHECK_FALSE(config.robot.hardware->drives[0].velocity_feedforward);
+        CHECK(config.robot.hardware->drives[0].outputs.velocity_offset.empty());
+    }
+    SUBCASE("Only explicitly enabled drive gets feedforward") {
+        joint["velocity_feedforward"] = true;
+        joint["outputs"]["velocity_offset"] = "Velocity Offset";
+        write(path, yaml);
+        const auto config = rocos::AppConfig::load(app.string());
+        CHECK(config.robot.hardware->drives[0].velocity_feedforward);
+        CHECK(config.robot.hardware->drives[0].outputs.velocity_offset == "Velocity Offset");
+        CHECK_FALSE(config.robot.hardware->drives[1].velocity_feedforward);
+    }
+    SUBCASE("Enabled without offset mapping is rejected") {
+        joint["velocity_feedforward"] = true;
+        write(path, yaml);
+        CHECK_THROWS(rocos::AppConfig::load(app.string()));
+    }
+}
+
+TEST_CASE_FIXTURE(ConfigFixture, "Optional impedance model configuration follows declaring YAML") {
+    const auto app = composed();
+    SUBCASE("Missing config permits position mode") {
+        const auto config=rocos::AppConfig::load(app.string());
+        CHECK(config.robot.impedance_config.empty());
+    }
+    SUBCASE("Relative user override") {
+        overrideWith("robot: {impedance_config: identified/controller.yaml}\n");
+        const auto config=rocos::AppConfig::load(app.string());
+        CHECK(config.robot.impedance_config==(directory/"overrides/identified/controller.yaml").string());
+    }
+    SUBCASE("Relative manifest path") {
+        auto path=directory/"robots/talon/robot.yaml";
+        auto model=YAML::LoadFile(path.string());
+        model["impedance_config"]="identification/impedance.yaml";
+        write(path,model);
+        const auto config=rocos::AppConfig::load(app.string());
+        CHECK(config.robot.impedance_config==(directory/"robots/talon/identification/impedance.yaml").string());
+    }
+}

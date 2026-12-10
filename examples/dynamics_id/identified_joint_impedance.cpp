@@ -3,6 +3,7 @@
 #include "identified_joint_impedance.hpp"
 
 #include <openssl/sha.h>
+#include <Eigen/Cholesky>
 #include <tinyxml2.h>
 #include <yaml-cpp/yaml.h>
 
@@ -114,8 +115,12 @@ struct IdentifiedJointImpedanceController::Impl {
     IdentifiedJointImpedanceConfig config;
     pinocchio::Model model;
     std::unique_ptr<pinocchio::Data> data;
+    std::string rigidUrdfHash;
     Eigen::VectorXd parameters;  // 离线导出的 Pβ，保持 Pinocchio 的惯性参数顺序。
     Eigen::VectorXd zeroAcceleration, rigidTorque, frictionTorque, command;
+    Eigen::VectorXd inertiaParameters, unitAcceleration, gravityForInertia, damping, inertiaDiagonal;
+    Eigen::MatrixXd massMatrix;
+    Eigen::LLT<Eigen::MatrixXd> massFactor;
     std::vector<FrictionParameters> friction;
 
     explicit Impl(const std::string &path) {
@@ -129,6 +134,11 @@ struct IdentifiedJointImpedanceController::Impl {
         loadGains(yaml);
         loadHardwareLimits();
         loadFrictionModel(modelPath("friction"));
+        loadFrictionDeadbands(yaml["friction_velocity_deadband"]);
+        if (yaml["gravity_preload_error_limit"]) {
+            config.gravityPreloadErrorLimit = readVector(yaml["gravity_preload_error_limit"], config.jointNames.size(), "gravity_preload_error_limit");
+            require((config.gravityPreloadErrorLimit.array() > 0).all(), "Preload error limits must be positive");
+        }
 
         // 一次性分配输出和中间缓存，避免周期内反复加载模型或调整向量长度。
         const int n = config.jointNames.size();
@@ -136,6 +146,18 @@ struct IdentifiedJointImpedanceController::Impl {
         rigidTorque.resize(n);
         frictionTorque.resize(n);
         command.resize(n);
+        unitAcceleration=Eigen::VectorXd::Zero(n);
+        gravityForInertia.resize(n);
+        damping=config.kd;
+        inertiaDiagonal.resize(config.dampingRatio.size() ? n : 0);
+        massMatrix.resize(n,n);
+        massFactor=Eigen::LLT<Eigen::MatrixXd>(n);
+        inertiaParameters=parameters;
+        if (config.dampingInertiaSource=="urdf_reference") {
+            // 仅用于显式选择的阻尼参考惯量；动力学补偿始终用辨识参数。
+            for (int i=0;i<n;++i)
+                inertiaParameters.segment(10*i,10)=model.inertias[i+1].toDynamicParameters();
+        }
     }
 
     // 刚体模型负责 Y 的结构，辨识结果负责参与力矩计算的参数。
@@ -148,7 +170,8 @@ struct IdentifiedJointImpedanceController::Impl {
         require(uniqueNames.size() == config.jointNames.size(), "Duplicate model joint names");
         require(result["schema"].as<std::string>() == "rocos_identified_rigid_v1",
                 "Unknown rigid model schema");
-        require(result["urdf_hash"].as<std::string>() == sha256(config.urdf),
+        rigidUrdfHash = result["urdf_hash"].as<std::string>();
+        require(rigidUrdfHash == sha256(config.urdf),
                 "Rigid model/URDF hash mismatch");
         // URDF 提供关节轴和连杆变换，只在启动时解析一次。
         // 后续计算 Y·Pβ，使用辨识参数，而非直接调用名义惯量的逆动力学。
@@ -169,6 +192,14 @@ struct IdentifiedJointImpedanceController::Impl {
         const int n = config.jointNames.size();
         config.kp = readVector(yaml["kp"], n, "kp");
         config.kd = readVector(yaml["kd"], n, "kd");
+        if (yaml["damping_ratio"]) {
+            config.dampingRatio=readVector(yaml["damping_ratio"],n,"damping_ratio");
+            require((config.dampingRatio.array()>=0).all() && (config.dampingRatio.array()<=2).all(),
+                    "damping_ratio must be in [0, 2]");
+        }
+        config.dampingInertiaSource=yaml["damping_inertia_source"].as<std::string>("identified");
+        require(config.dampingInertiaSource=="identified" || config.dampingInertiaSource=="urdf_reference",
+                "Unknown damping_inertia_source");
         config.frictionScale = yaml["friction_scale"].as<double>(1.0);
         require(std::isfinite(config.frictionScale) && config.frictionScale >= 0 &&
                     config.frictionScale <= 1,
@@ -184,6 +215,36 @@ struct IdentifiedJointImpedanceController::Impl {
         require((config.torqueRateLimit.array() > 0).all(), "Torque rate limits must be positive");
     }
 
+    void loadFrictionDeadbands(const YAML::Node& node) {
+        if (!node) return;
+        require(node.IsMap(), "friction_velocity_deadband must be a map");
+        config.frictionVelocityDeadbandEnabled = node["enabled"].as<bool>(false);
+        const auto joints = node["joints"];
+        if (!joints) {
+            require(!config.frictionVelocityDeadbandEnabled, "Enabled deadband requires all joint thresholds");
+            return;
+        }
+        const int n = config.jointNames.size();
+        require(joints.IsMap() && joints.size() == size_t(n), "Deadband must specify every joint");
+        config.zeroBelow.resize(n);
+        config.fullAbove.resize(n);
+        for (int i = 0; i < n; ++i) {
+            const auto band = joints[config.jointNames[i]];
+            require(band.IsMap(), "Missing joint deadband: " + config.jointNames[i]);
+            const double lo = band["zero_below"].as<double>(), hi = band["full_above"].as<double>();
+            require(std::isfinite(lo) && std::isfinite(hi) && lo >= 0 && hi > lo, "Invalid friction deadband");
+            config.zeroBelow[i] = lo;
+            config.fullAbove[i] = hi;
+        }
+    }
+
+    double frictionWeight(int i, double v) const {
+        if (!config.frictionVelocityDeadbandEnabled) return 1.0;
+        const double x = std::clamp((std::abs(v) - config.zeroBelow[i]) /
+                                    (config.fullAbove[i] - config.zeroBelow[i]), 0.0, 1.0);
+        return x*x*(3.0-2.0*x);
+    }
+
     void loadFrictionModel(const std::string &path) {
         const auto document = YAML::LoadFile(path);
         require(document["model"].as<std::string>() == "stribeck_load_temperature_v1",
@@ -192,7 +253,11 @@ struct IdentifiedJointImpedanceController::Impl {
         if (document["urdf_hash"]) {
             require(document["urdf_hash"].as<std::string>() == sha256(config.urdf),
                     "Friction model/URDF hash mismatch");
+            config.frictionHashVerified = true;
         }
+        if (document["joint_names"])
+            require(document["joint_names"].as<std::vector<std::string>>() == config.jointNames,
+                    "Friction model joint order mismatch");
         const auto joints = document["joint_parameters"];
         require(joints.IsMap(), "Friction joint_parameters must be a map");
         require(joints.size() == config.jointNames.size(), "Friction joint count mismatch");
@@ -240,6 +305,35 @@ struct IdentifiedJointImpedanceController::Impl {
     void updateRigidTorque(const Eigen::VectorXd &q, const Eigen::VectorXd &dq) {
         const auto &regressor = pinocchio::computeJointTorqueRegressor(model, *data, q, dq, zeroAcceleration);
         rigidTorque.noalias() = regressor * parameters;
+    }
+
+    void updateDamping(const Eigen::VectorXd& q) {
+        require(q.size()==config.kp.size() && q.allFinite(), "Invalid damping pose");
+        if (!config.dampingRatio.size()) {
+            damping=config.kd;
+            return;
+        }
+        // M 的各列由相同惯性参数的逆动力学回归器精确计算，避免将不可辨识的
+        // 非物理 Pβ 直接转换为质量/质心对象。需要完整正定惯量，不取绝对值也不钳位负惯量。
+        const auto& gravityRegressor=pinocchio::computeJointTorqueRegressor(
+            model,*data,q,zeroAcceleration,zeroAcceleration);
+        gravityForInertia.noalias()=gravityRegressor*inertiaParameters;
+        for (Eigen::Index i=0;i<q.size();++i) {
+            unitAcceleration.setZero(); unitAcceleration[i]=1.0;
+            const auto& reg=pinocchio::computeJointTorqueRegressor(
+                model,*data,q,zeroAcceleration,unitAcceleration);
+            massMatrix.col(i).noalias()=reg*inertiaParameters-gravityForInertia;
+        }
+        require(massMatrix.allFinite() && massMatrix.isApprox(massMatrix.transpose(),1e-8),
+                "Damping inertia is nonfinite or nonsymmetric");
+        massFactor.compute(massMatrix.selfadjointView<Eigen::Lower>());
+        require(massFactor.info()==Eigen::Success && (massMatrix.diagonal().array()>0).all(),
+                "Damping inertia is not positive definite; physically valid reference required");
+        inertiaDiagonal=massMatrix.diagonal();
+        // kd 是经过配置的基础阻尼下限；零刚度时仍保留阻尼。
+        for (Eigen::Index i=0;i<q.size();++i)
+            damping[i]=std::max(config.kd[i],2.0*config.dampingRatio[i]*std::sqrt(inertiaDiagonal[i]*config.kp[i]));
+        require(damping.allFinite(),"Nonfinite effective damping");
     }
 
     // 计算前检查完整输入，避免非有限值、越限目标或缺失温度进入补偿公式。
@@ -296,6 +390,44 @@ IdentifiedJointImpedanceController::~IdentifiedJointImpedanceController() = defa
 const IdentifiedJointImpedanceConfig &IdentifiedJointImpedanceController::config() const {
     return impl_->config;
 }
+bool IdentifiedJointImpedanceController::matchesUrdf(const std::string& activeUrdf) const {
+    return sha256(activeUrdf) == impl_->rigidUrdfHash;
+}
+void IdentifiedJointImpedanceController::setGains(const Eigen::VectorXd& kp, const Eigen::VectorXd& kd) {
+    const auto n = impl_->config.kp.size();
+    require(kp.size()==n && kd.size()==n && kp.allFinite() && kd.allFinite() &&
+            (kp.array()>=0).all() && (kd.array()>=0).all(), "Invalid impedance gains");
+    impl_->config.kp=kp; impl_->config.kd=kd;
+}
+void IdentifiedJointImpedanceController::setDampingRatio(const Eigen::VectorXd& ratio) {
+    require(ratio.size()==impl_->config.kp.size() && ratio.allFinite() &&
+            (ratio.array()>=0).all() && (ratio.array()<=2).all(),"Invalid damping ratio");
+    impl_->config.dampingRatio=ratio;
+}
+const Eigen::VectorXd& IdentifiedJointImpedanceController::effectiveDamping(const Eigen::VectorXd& q) {
+    impl_->updateDamping(q);
+    return impl_->damping;
+}
+const Eigen::VectorXd& IdentifiedJointImpedanceController::lastEffectiveDamping() const {
+    return impl_->damping;
+}
+const Eigen::VectorXd& IdentifiedJointImpedanceController::dampingInertiaDiagonal() const {
+    return impl_->inertiaDiagonal;
+}
+void IdentifiedJointImpedanceController::setFrictionScale(double scale) {
+    require(std::isfinite(scale) && scale>=0 && scale<=1, "Invalid friction scale");
+    impl_->config.frictionScale=scale;
+}
+void IdentifiedJointImpedanceController::setFrictionDeadband(const Eigen::VectorXd& lo, const Eigen::VectorXd& hi) {
+    const auto n=impl_->config.kp.size();
+    require(lo.size()==n && hi.size()==n && lo.allFinite() && hi.allFinite() &&
+            (lo.array()>=0).all() && (hi.array()>lo.array()).all(), "Invalid friction deadband");
+    impl_->config.zeroBelow=lo; impl_->config.fullAbove=hi;
+}
+void IdentifiedJointImpedanceController::setFrictionDeadbandEnabled(bool enabled) {
+    require(!enabled || impl_->config.zeroBelow.size()==impl_->config.kp.size(), "Missing deadband thresholds");
+    impl_->config.frictionVelocityDeadbandEnabled=enabled;
+}
 const Eigen::VectorXd &IdentifiedJointImpedanceController::rigidTorque() const {
     return impl_->rigidTorque;
 }
@@ -327,6 +459,7 @@ const Eigen::VectorXd &IdentifiedJointImpedanceController::computeTorque(
 
     // 第三项输入零，仅提取科氏/离心和重力补偿，不抵消机械臂本身的惯量。
     // 这不表示实际加速度为零，也不需要在这里估计或反馈实际加速度。
+    state.updateDamping(q);
     state.updateRigidTorque(q, dq);
 
     for (int i = 0; i < n; ++i) {
@@ -336,7 +469,7 @@ const Eigen::VectorXd &IdentifiedJointImpedanceController::computeTorque(
             temperature.size() ? temperature[i] : friction.referenceTemperature;
         // 缩放整个摩擦补偿，调试输出与最终力矩使用同一个缩放后的分量。
         state.frictionTorque[i] =
-            frictionEnabled ? config.frictionScale *
+            frictionEnabled ? config.frictionScale * state.frictionWeight(i, dq[i]) *
                                   friction.compute(dq[i], state.rigidTorque[i], jointTemperature)
                             : 0.0;
     }
@@ -344,7 +477,7 @@ const Eigen::VectorXd &IdentifiedJointImpedanceController::computeTorque(
     // 保留机械臂自身惯量：只叠加模型补偿、位置弹簧和实测速度阻尼。
     // 限幅与变化率约束由主程序在调用 Hardware::SetTorque() 前统一执行。
     state.command = state.rigidTorque + state.frictionTorque +
-                    config.kp.cwiseProduct(qDesired - q) - config.kd.cwiseProduct(dq);
+                    config.kp.cwiseProduct(qDesired - q) - state.damping.cwiseProduct(dq);
     require(state.command.allFinite(), "Nonfinite impedance torque");
     return state.command;
 }

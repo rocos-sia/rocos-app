@@ -46,6 +46,23 @@ Result PositionController::SetReady() {
     return UpdateCmd(hardware_->GetPosition());
 }
 
+Result PositionController::PrimePreparedHold(const JntArray& hold, bool enabled) {
+    if (!hardware_ || !model_) return Result::ParameterPointerEqualsNullptr;
+    if (hardware_->SafetyStopRequested() || hardware_->GetState()!=(enabled ? JntState::ENABLED : JntState::DISABLED) ||
+        hardware_->GetOutputSnapshot().mode!=8) return Result::JointStateError;
+    auto coupled=hold;
+    auto rc=hardware_->ApplyPositionCoupling(coupled);
+    if (rc!=Result::NoError) return rc;
+    if (!coupled.data.isApprox(hold.data,1e-9)) return Result::JointStateError;
+    rc=ValidatePositionCommand(hold);
+    if (rc!=Result::NoError) return rc;
+    if (!hardware_->GetCmdPosition().data.isApprox(hold.data,1e-9)) return Result::JointStateError;
+    q_last_cmd_=hold;
+    has_last_cmd_=true;
+    mode_set_=true;
+    return Result::NoError;
+}
+
 bool PositionController::Reset() {
     mode_set_ = false;
     has_last_cmd_ = false;  // 清除上一周期指令基线，下一次 UpdateCmd 重新建立
@@ -149,8 +166,11 @@ Result PositionController::UpdateCmd(const JntArray& input) {
 
     // 首次调用时切换伺服模式为 CSP (Cyclic Synchronous Position, mode=8)
     if (!mode_set_) {
+        hardware_->ClearVelocityOffset();
+        hardware_->SetPosition(q_cmd);
         hardware_->SetMode(8);
         mode_set_ = true;
+        return Result::NoError;
     }
 
     hardware_->SetPosition(q_cmd);

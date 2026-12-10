@@ -136,16 +136,17 @@ void robotKeys(const Node& node, const std::string& where, bool manifest) {
     if (manifest)
         keys(node,
              {"schema_version", "name", "package_version", "urdf", "base_link", "tip_link", "ecat_id",
-              "hardware_config", "master_type", "master_config", "servo"},
+              "hardware_config", "master_type", "master_config", "servo", "impedance_config"},
              where);
     else
         keys(node,
              {"urdf", "base_link", "tip_link", "ecat_id", "hardware_config", "master_type", "master_config", "hardware",
-              "master", "servo"},
+              "master", "servo", "impedance_config"},
              where);
 }
 void robotPaths(Node node, const std::string& file) {
     for (auto key : {"urdf", "hardware_config", "master_config"}) path(node, key, file);
+    path(node, "impedance_config", file, true);
     if (node["master"] && node["master"].IsMap()) {
         path(node["master"], "eni", file);
         path(node["master"], "log", file, false, true);
@@ -310,14 +311,15 @@ Node hardwareConfig(const Node& list, const std::string& where) {
         require(ids.insert({type, id}).second, at + ": duplicate hardware id");
         Node defaults(YAML::NodeType::Map);
         if (type == "driver") {
-            keys(node, {"id", "type", "joint_name", "torque_source", "limit", "transform", "inputs", "outputs"}, at);
+            keys(node, {"id", "type", "joint_name", "torque_source", "limit", "transform", "inputs", "outputs", "velocity_feedforward"}, at);
             require(joints.insert(string(node, "joint_name", at)).second, at + ": duplicate joint_name");
             defaults = YAML::Load(R"(
 torque_source: load_torque
+velocity_feedforward: false
 limit: {lower: -2.71, upper: 2.71, vel: 3.0, acc: 10.0, jerk: 150.0, effort: 30.0, deceleration: 0.0, velocity_offset: 0.0, torque_rate: 200.0, following_error: 0.0}
 transform: {ratio: 1.0, offset_pos_cnt: 0, pos_per_unit: 1.0, vel_per_unit: 1.0, torque_per_unit: 1.0, load_torque_per_unit: 1.0, user_unit_name: rad}
 inputs: {status_word: '', position_actual_value: '', velocity_actual_value: '', torque_actual_value: '', load_torque_value: '', secondary_position_value: '', digital_inputs: '', digital_outputs: ''}
-outputs: {control_word: '', mode_of_operation: '', target_position: '', target_velocity: '', target_torque: '', digital_outputs: ''}
+outputs: {control_word: '', mode_of_operation: '', target_position: '', target_velocity: '', target_torque: '', digital_outputs: '', velocity_offset: ''}
 )");
         } else if (type == "ft_sensor") {
             keys(node, {"id", "type", "inputs", "offset"}, at);
@@ -359,6 +361,9 @@ outputs: {control_word: '', mode_of_operation: '', target_position: '', target_v
             }
         if (type == "driver") {
             choice(node, "torque_source", {"load_torque", "secondary_position"}, at);
+            if (node["velocity_feedforward"].as<bool>())
+                require(!node["outputs"]["velocity_offset"].as<std::string>().empty(),
+                        at + ": velocity_feedforward requires outputs.velocity_offset");
             const auto limit = node["limit"], transform = node["transform"];
             require(number(limit, "lower", at) <= number(limit, "upper", at), at + ": lower exceeds upper");
             for (auto key : {"vel", "acc", "jerk", "effort", "deceleration", "velocity_offset", "torque_rate", "following_error"})
@@ -679,7 +684,10 @@ diagnostics: {host: 0.0.0.0, port: 8082, max_sse_clients: 4, max_downloads: 1}
             config.effective["snapshot"]["internal_defaults"]["ecm"] = YAML::Load("auxclk: 0\nflash: disabled\n");
 
         config.robot.composed_configuration = true;
+        config.robot.simulated_master = master_type == "mujoco";
         config.robot.hardware_config = hardware_file;
+        if (robot["impedance_config"] && !robot["impedance_config"].IsNull())
+            config.robot.impedance_config = string(robot, "impedance_config", robot_file);
         Node hardware_root;
         hardware_root["hardware"] = hw;
         config.robot.hardware = Hardware::LoadConfigFromNode(hardware_root);

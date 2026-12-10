@@ -36,12 +36,14 @@ private:
 };
 
 enum class LogLevel : uint8_t { Trace, Debug, Info, Warn, Error, Critical };
-enum class LogModule : uint8_t { Robot, Executor, PositionController, Model, MoveJoint, Hardware, MoveServo };
+enum class LogModule : uint8_t { Robot, Executor, PositionController, Model, MoveJoint, Hardware, MoveServo, JointImpedanceController };
 enum class LogEventType : uint8_t {
     Result, MotionFailed, ControllerFailed, CommandFailed, CycleFailed, CycleFinished,
     PositionLimit, VelocityLimit, ProfileFailed, EnteredError, EnteredStopped, EnteredRunning, ThreadJoinSkipped, HardwareSizeMismatch, HardwareThreadLimit, ServoStartPoseInvalid, ServoCommunicationFault,
     ServoIkDiscontinuity, ServoReferenceDeviation, ServoReferenceInfeasible,
-    ServoFeedbackPosition, ServoFeedbackVelocity, ServoFeedbackInvalid, ServoGuardStop
+    ServoFeedbackPosition, ServoFeedbackVelocity, ServoFeedbackInvalid, ServoGuardStop,
+    ImpedanceForceActual, ImpedanceForceRequested, ImpedanceForceLimited,
+    ImpedanceForceState, ImpedanceForceComponents, ImpedanceForceDamping
 };
 enum class LogScope : int32_t { Process = 0, Left = 1, Right = 2 };
 struct LogContext {
