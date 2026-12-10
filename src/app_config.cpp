@@ -136,16 +136,17 @@ void robotKeys(const Node& node, const std::string& where, bool manifest) {
     if (manifest)
         keys(node,
              {"schema_version", "name", "package_version", "urdf", "base_link", "tip_link", "ecat_id",
-              "hardware_config", "master_type", "master_config", "servo"},
+              "hardware_config", "master_type", "master_config", "servo", "impedance_config"},
              where);
     else
         keys(node,
              {"urdf", "base_link", "tip_link", "ecat_id", "hardware_config", "master_type", "master_config", "hardware",
-              "master", "servo"},
+              "master", "servo", "impedance_config"},
              where);
 }
 void robotPaths(Node node, const std::string& file) {
     for (auto key : {"urdf", "hardware_config", "master_config"}) path(node, key, file);
+    path(node, "impedance_config", file, true);
     if (node["master"] && node["master"].IsMap()) {
         path(node["master"], "eni", file);
         path(node["master"], "log", file, false, true);
@@ -683,7 +684,10 @@ diagnostics: {host: 0.0.0.0, port: 8082, max_sse_clients: 4, max_downloads: 1}
             config.effective["snapshot"]["internal_defaults"]["ecm"] = YAML::Load("auxclk: 0\nflash: disabled\n");
 
         config.robot.composed_configuration = true;
+        config.robot.simulated_master = master_type == "mujoco";
         config.robot.hardware_config = hardware_file;
+        if (robot["impedance_config"] && !robot["impedance_config"].IsNull())
+            config.robot.impedance_config = string(robot, "impedance_config", robot_file);
         Node hardware_root;
         hardware_root["hardware"] = hw;
         config.robot.hardware = Hardware::LoadConfigFromNode(hardware_root);

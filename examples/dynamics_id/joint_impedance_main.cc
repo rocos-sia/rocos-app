@@ -243,6 +243,13 @@ int main(int argc, char** argv) {
         const auto hardwareConfig = Hardware::LoadConfigFromYAML(config.hardware);
         const auto drives = orderedDrives(hardwareConfig, config.jointNames);
         if (FLAGS_check_only) {
+            if (config.dampingRatio.size()) {
+                Eigen::VectorXd q=config.lower.cwiseMax(0.0).cwiseMin(config.upper);
+                const auto& damping=controller.effectiveDamping(q);
+                std::cout << "Damping inertia source: " << config.dampingInertiaSource
+                          << "\nReference diagonal inertia: " << controller.dampingInertiaDiagonal().transpose()
+                          << "\nReference effective Kd: " << damping.transpose() << '\n';
+            }
             std::cout << "Identified model and Hardware YAML validated (no hardware connection)\n";
             std::cout << "Startup plan: 5 s CSP hold, pure gravity preload, then CST friction_scale="
                       << config.frictionScale << '\n';

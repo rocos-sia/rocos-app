@@ -19,21 +19,18 @@
 #pragma once
 
 #include "controller_interface.hpp"
+#include <memory>
+#include <mutex>
+#include <string>
 
 namespace rocos {
 
-/// @brief 关节空间阻抗控制器（输出力矩 + 重力补偿）
-///
-/// 控制律（每个周期执行）：
-///   1. τ_grav = InverseDynamics(q_act, 0, 0, ∅)   ← 重力补偿
-///   2. τ_imp  = K_p·(q_des - q_act) - K_d·q̇_act  ← PD 阻抗
-///   3. τ_cmd  = τ_imp + τ_grav
-///   4. SetTorque(τ_cmd)，CST 模式 (mode=10)
-///
-/// 最终下发的始终是关节力矩。
+class IdentifiedJointImpedanceController;
+
+/// @brief 使用通过验证的动力学及摩擦辨识模型；不得回退到名义模型。
 class JointImpedanceController : public ControllerInterface {
 public:
-    JointImpedanceController() = default;
+    explicit JointImpedanceController(std::string configPath = {}, std::string activeUrdf = {});
     ~JointImpedanceController() override;
 
     bool Reset() override;
@@ -47,11 +44,21 @@ public:
     Result SetStiffness(const JntArray& K);
     /// @brief 设置关节阻尼系数 K_d [Nm·s/rad]
     Result SetDamping(const JntArray& D);
+    Result SetDampingRatio(const JntArray& ratio);
+    JntArray GetDampingRatio() const;
+
+    // 两份模型作为一个事务加载；禁止运行中替换模型。
+    Result LoadIdentifiedModel(const std::string& configPath);
+    Result SetFrictionScale(double scale);
+    Result SetFrictionDeadband(const JntArray& zeroBelow, const JntArray& fullAbove);
+    Result SetFrictionDeadbandEnabled(bool enabled);
+    Result SetGravityPreloadErrorLimit(const JntArray& limit);
+    JntArray GetInitialPosition() const;
 
     /// @brief 获取关节刚度系数 K_p [Nm/rad]
-    [[nodiscard]] const JntArray& GetStiffness() const { return K_p_; }
+    [[nodiscard]] JntArray GetStiffness() const;
     /// @brief 获取关节阻尼系数 K_d [Nm·s/rad]
-    [[nodiscard]] const JntArray& GetDamping() const { return K_d_; }
+    [[nodiscard]] JntArray GetDamping() const;
 
     /// @brief 设置导纳虚拟惯量 M [kg·m²]（导纳模式参数）
     Result SetInertia(const JntArray& M);
@@ -61,13 +68,27 @@ public:
     Result SetDt(double dt);
 
 private:
-    Result ValidateTorqueCommand(const JntArray& tau_cmd);
+    Result ValidateState(const TorqueControlFeedback& fb, const JntArray& target) const;
+    Result ValidateTorqueCommand(const JntArray& tau_cmd) const;
+    Result ReadFreshFeedback(TorqueControlFeedback& fb, bool wait);
+    Result CheckMode(const TorqueControlFeedback& fb, int8_t mode) const;
+    Result CheckPreload(const TorqueControlFeedback& fb, const JntArray& gravity) const;
+    Result CheckLoaded() const;
+    Result StopOnFailure(Result rc);
+    Result LoadModelLocked(const std::string& path);
+    mutable std::mutex mutex_;
+    std::string config_path_, active_urdf_;
+    std::unique_ptr<IdentifiedJointImpedanceController> identified_;
+    std::vector<TorqueControlLimits> live_limits_;
+    JntArray preload_error_limit_, initial_position_;
+    uint64_t last_sample_us_{0};
+    uint32_t cycle_us_{0};
+    bool active_{false};
+    bool first_update_{false};
 
     HardwareInterface* hardware_{nullptr};
     ModelInterface* model_{nullptr};
-    bool mode_set_{false};
     JntArray last_torque_;
-    bool has_last_torque_{false};
 
     JntArray K_p_;           // 刚度系数 [Nm/rad]
     JntArray K_d_;           // 阻尼系数 [Nm·s/rad]
@@ -77,9 +98,6 @@ private:
     JntArray tau_offset_;    // 关节力矩零飘 [Nm]
     double dt_{0.001};       // 控制周期 [s]
 
-    static constexpr double kDefaultStiffness = 500.0;   // Nm/rad
-    static constexpr double kDefaultDamping  = 20.0;     // Nm·s/rad
-    static constexpr double kDefaultInertia  = 1.0;      // kg·m²
     static constexpr int8_t CST_MODE = 10;               // Cyclic Synchronous Torque
 };
 

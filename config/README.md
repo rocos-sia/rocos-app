@@ -218,3 +218,84 @@ URDF、mesh、NPZ、ENI 在合并层保持不透明，只保留引用，不展�
 - `src/frame_registry.cpp`：将已选择的工具包及设备安装/TCP 初始化为运行时不可变快照。
 
 旧单文件配置仍可通过显式 `--config=<旧文件>` 使用原解析路径，不能与新版覆盖混用；不支持由旧格式生成完整组合快照。仓库不再保留重复的旧默认配置。
+
+### 关节阻抗模式（辨识模型）
+
+正式 APP 的 `jnt_imp` 仅允许已使能、STOPPED、CSP 稳定保持的机械臂进入。
+在机器人 manifest 或 user override 中可选配阻抗配置的路径：
+
+```yaml
+# robot.yaml
+impedance_config: identification/identified_impedance.yaml
+# 也可在 user.yaml 的 robot: 下声明同一字段；路径以声明文件为基准。
+```
+
+配置缺失、文件无效、URDF SHA-256 不一致、动力学/摩擦模型任一缺失、轴名或硬件映射不一致，
+都拒绝阻抗模式；位置模式不受影响。复用 Studio 导出的阻抗配置格式（见
+[辨识示例](../examples/dynamics_id/README.md)），正式控制器额外要求
+`gravity_preload_error_limit`：每轴允许的实测 CSP 保持力矩与模型纯重力力矩差值（Nm），
+必须为正、不能高于对应 `torque_limit`，须根据实际静态验证选择，不使用通用默认值。
+两份辨识模型均需提供匹配的 URDF 指纹。温度项非零而硬件无实测温度接口时拒绝加载。
+
+```yaml
+# identified_impedance.yaml 中的附加部分（以下只演示两轴配置格式，非实机推荐值）
+gravity_preload_error_limit: [0.5, 0.5]
+friction_velocity_deadband:
+  enabled: true
+  joints:
+    joint_1: {zero_below: 0.005, full_above: 0.015}
+    joint_2: {zero_below: 0.008, full_above: 0.020}
+```
+
+开启死区时，所有关节均需配置阈值，单位 rad/s，满足 `0 <= zero_below < full_above`。
+采用 smoothstep 平滑恢复摩擦补偿；实际速度仍直接用于阻尼和安全校验。
+`kp`、`kd` 从辨识阻抗 YAML 读取，弹簧阻尼模式使用经过验证的正增益；显式配置零刚度可作拖动。
+`friction_scale: 0` 允许关闭补偿但仍要求有效摩擦模型。
+控制器 C++ 接口可调整刚度、阻尼、摩擦比例和死区；两份模型必须原子加载，不允许在 CST 运行中替换。
+这不增加 HTTP 或 VIZ API。
+
+CSP→CST 接管前检查实际位置、速度、驱动器实际力矩、模式反馈、状态字和数据新鲜度；
+连续三个新周期均通过停稳和逐轴重力差值校验才预写纯模型重力力矩。
+等待至少两个新的主站周期后再请求 CST，并验证每轴 6061=10、6041 Operation Enabled 及 bit12。
+无需重复使能或固定等待 5 秒，保留当前姿态为弹簧平衡点。
+正式控制周期继续检查实际反馈、目标位置、速度、力矩幅值、变化率以及驱动器模式和使能状态；
+模型/配置与当前硬件/URDF 安全限值取严格约束。切换后或控制中出错请求安全停止。
+
+在需要按阻尼比设计时，配置 `damping_ratio`（无量纲，每轴 0–2），
+`kd` 作为实际阻尼系数的下限，保留零刚度状态的基础阻尼：
+`Kd_i(q) = max(kd_i, 2 * damping_ratio_i * sqrt(M_ii(q) * kp_i))`。
+默认 `damping_inertia_source: identified`，完整惯性矩阵需有限、对称、正定。
+若辨识基参数无法构造正定惯量，可经明确配置使用 `urdf_reference` 作为独立阻尼设计参考，
+动力学及摩擦补偿仍严格使用辨识模型；没有任何自动回退。
+该参考阻尼比仅是逐轴设计指标，不证明耦合系统实机过阻尼。
+缺少 `damping_ratio` 时保留原先固定 `kd` 控制行为。
+`SetDampingRatio()` 用于阻尼比，`SetDamping()` 仍为物理阻尼系数/下限，
+`GetDamping()` 返回最后实际计算的有量纲阻尼系数。
+
+CST 周期发生 `ForceLimit (-2309)` 时，日志区分 `actual_feedback`、
+`requested_before_rate`、`command_after_rate`，按 1 起始的关节编号和同一周期记录
+实际/目标位置、实测速度、超限力矩/阈值、刚体力矩、摩擦、弹簧、阻尼、未限幅目标和上次下发值。
+先请求安全停止再记录诊断，不改变原保护判据；若实测超限时同一快照无法计算某项，以 nan 标记，
+不复用上一周期的补偿结果。
+
+故障复位与每次 APP 重新使能统一走安全的下使能 CSP 保持准备：退出旧控制线程，
+锁存安全停止、销毁旧控制器、确认所有驱动均为 Switch On Disabled，读取新鲜的实际编码器值，
+预写 Target Position，清零已映射的 Target Torque、Target Velocity、Velocity Offset（及 Torque Offset），
+再请求 CSP，并等待新鲜主站帧和 6061=8 确认。重建 PositionController 与 MoveHold，
+Reset 只进入下使能 IDLE；再次使能前重复采样准备。只有实际驱动确认 CSP/使能后才启动控制循环。
+缺少模式反馈的物理硬件拒绝使能；明确配置为 MuJoCo 的仿真主站可依据其输出模式和新鲜状态帧，
+已有模式反馈时仍须验证。原阻抗控制器不会在 Reset 后自动恢复。
+
+已使能的关节阻抗 → 位置模式切换仅在 STOPPED、实测速度满足停稳检查且驱动器确认 CST 时允许。
+暂停控制循环的输出更新，保留现有 CST 力矩，将实际编码器位置预写入 Target Position，
+并清零速度及速度前馈。至少等待两个新的主站周期后请求 CSP；确认所有驱动器 6061=8
+且仍为 Operation Enabled 后才清零目标力矩及力矩前馈。使用同一个已验证的保持位置
+初始化 PositionController 指令基线和 MoveHold，避免旧阻抗平衡点在首次 CSP 周期造成指令跳变。
+若接管前位置不稳定则拒绝切换；若已请求模式切换后验证失败，则请求安全停止并进入错误状态。
+不放宽原有位置、速度或力矩限制。
+
+停稳检查在 Reset、重新使能和 CST→CSP 交接中采用同一判据：实际速度不超过
+0.02 rad/s（且不超过硬件速度上限），相对于固定预置位置的编码器偏差不超过 4 counts，
+同时不超过 0.0002 关节单位（旋转轴为 rad，移动轴为 m）。实测右臂静止编码器峰峰值 3 counts，
+该容差仅覆盖量化波动；不会逐周期移动预置目标或放宽运行速度/位置/力矩限制。
+超出容差、持续偏移、反馈失效或模式未确认仍拒绝交接，记录失败阶段及各轴状态。

@@ -12,12 +12,17 @@ struct IdentifiedJointImpedanceConfig {
     std::string hardware;  // 独立硬件 YAML，路径相对于控制配置。
     std::vector<std::string> jointNames;
     std::vector<int> hardwareIds;
-    Eigen::VectorXd kp, kd;
+    Eigen::VectorXd kp, kd; // ratio 模式下 kd 为有量纲的最小阻尼系数
+    Eigen::VectorXd dampingRatio;
+    std::string dampingInertiaSource{"identified"};
     Eigen::VectorXd lower, upper, velocity;
     Eigen::VectorXd velocityLimit;  // YAML 独立保护阈值，rad/s，不高于 URDF 速度限制。
     Eigen::VectorXd torqueLimit, torqueRateLimit;
     double frictionScale = 1.0;  // 摩擦补偿比例 [0,1]；旧配置未指定时保持全量补偿。
     bool needsTemperature = false;
+    bool frictionHashVerified = false;
+    bool frictionVelocityDeadbandEnabled = false;
+    Eigen::VectorXd zeroBelow, fullAbove, gravityPreloadErrorLimit;
 };
 
 // 启动时覆盖控制增益与摩擦比例；模型、单位及保护限制仍从 YAML 加载。
@@ -35,6 +40,16 @@ class IdentifiedJointImpedanceController {
                                        const IdentifiedJointImpedanceTuning &tuning);
     ~IdentifiedJointImpedanceController();
     const IdentifiedJointImpedanceConfig &config() const;
+    bool matchesUrdf(const std::string& activeUrdf) const;
+    void setGains(const Eigen::VectorXd& kp, const Eigen::VectorXd& kd);
+    void setDampingRatio(const Eigen::VectorXd& ratio);
+    const Eigen::VectorXd& effectiveDamping(const Eigen::VectorXd& q);
+    const Eigen::VectorXd& lastEffectiveDamping() const;
+    // 仅供诊断：当前阻尼参考惯量对角，固定 Kd 模式下为空。
+    const Eigen::VectorXd& dampingInertiaDiagonal() const;
+    void setFrictionScale(double scale);
+    void setFrictionDeadband(const Eigen::VectorXd& zeroBelow, const Eigen::VectorXd& fullAbove);
+    void setFrictionDeadbandEnabled(bool enabled);
 
     // 最近一次成功计算的补偿分量；frictionTorque 已乘 frictionScale。
     const Eigen::VectorXd &rigidTorque() const;

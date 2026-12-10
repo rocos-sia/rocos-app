@@ -207,6 +207,9 @@ public:
 
     /// @brief 清除驱动报警，使 Fault 驱动回到可重新使能的安全状态
     Result ClearFault() override;
+    Result PrepareCspHold(JntArray& hold, bool simulation) override;
+    Result PrepareEnabledCspHold(JntArray& hold) override;
+    Result VerifyCspState(bool enabled, bool simulation) const override;
 
     /// @brief 等待 EtherCAT 周期同步信号（阻塞直至下一 PDO 交换完成，运动控制用）
     void WaitForSignal() override;
@@ -281,6 +284,8 @@ public:
     HardwareType getHardwareType(int32_t slave_id) const;
 
     std::vector<JointDerivativeLimits> GetJointDerivativeLimits() const override;
+    Result ReadTorqueControlFeedback(TorqueControlFeedback&) override;
+    std::vector<TorqueControlLimits> GetTorqueControlLimits() const override;
 
     /// @brief [测试用] 从 YAML 文件加载并返回配置，不初始化 EcatConfig
     static HardwareConfig LoadConfigFromYAML(const std::string& yaml_file_path);
@@ -297,6 +302,7 @@ private:
     uint32_t feedforward_dt_{0};
     JntArray feedforward_previous_, feedforward_current_, feedforward_target_;
     std::vector<int32_t> velocity_offset_counts_;
+    Result prepareCspHold(JntArray& hold, bool simulation, bool from_cst);
     void clearVelocityOffsetLocked();
     int32_t velocityOffsetToCnt(const Drive& drive, double velocity) const;
 
@@ -346,6 +352,7 @@ private:
 
         // 输出 PDO 索引（主站 → 从站）
         PdoEntry<uint16_t> control_word;
+        PdoEntry<int8_t> mode_display;
         PdoEntry<int8_t> mode_of_operation;
         PdoEntry<int32_t> target_position;
         PdoEntry<int32_t> target_velocity;

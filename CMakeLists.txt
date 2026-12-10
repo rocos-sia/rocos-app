@@ -28,7 +28,7 @@ find_package(LibArchive REQUIRED)
 find_package(OpenSSL REQUIRED)
 
 # CMake VERSION 仅接受数字；完整 SemVer 版本单独拼接。
-set(ROCOS_APP_VERSION_PRERELEASE "rc.21")
+set(ROCOS_APP_VERSION_PRERELEASE "rc.22")
 set(ROCOS_APP_VERSION_FULL "${PROJECT_VERSION}")
 if(NOT ROCOS_APP_VERSION_PRERELEASE STREQUAL "")
     string(APPEND ROCOS_APP_VERSION_FULL "-${ROCOS_APP_VERSION_PRERELEASE}")
@@ -223,6 +223,8 @@ add_library(identified_joint_impedance STATIC examples/dynamics_id/identified_jo
 target_link_libraries(identified_joint_impedance PUBLIC identification_hardware
         PRIVATE pinocchio::pinocchio tinyxml2 OpenSSL::Crypto)
 target_include_directories(identified_joint_impedance PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/examples/dynamics_id)
+set_target_properties(identified_joint_impedance PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(robot PRIVATE identified_joint_impedance)
 add_executable(dynamicsIdMain examples/dynamics_id/dynamics_id_main.cc)
 target_link_libraries(dynamicsIdMain PRIVATE identification_hardware gflags::gflags)
 add_executable(jointImpedanceVelocityMain examples/dynamics_id/joint_impedance_main.cc)

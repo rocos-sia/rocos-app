@@ -115,6 +115,7 @@ class Robot {
   struct Config {
     ServoSettings servo;
     std::string hardware_config{"hardware_talon_config.yaml"};
+    std::string impedance_config;
     int ecat_id{0};
     std::string urdf{"robot.urdf"};
     std::string base_link{"base_link"};
@@ -132,6 +133,7 @@ class Robot {
     bool payload_overridden{false};
     int master_cycle_us{0};
     std::string master_state{"op"};
+    bool simulated_master{false};
   };
 
   explicit Robot();
@@ -347,6 +349,7 @@ class Robot {
 
   void waitControlCycle();
 
+  Result prepareDisabledCsp();
   void setEnabled();
 
   void setDisabled();
@@ -493,6 +496,8 @@ class Robot {
   YAML::Node load_params_metadata_;
   bool load_params_overridden_{false};
   std::string urdf_path_{"robot.urdf"};
+  std::string impedance_config_path_;
+  bool simulated_master_{false};
 
   ServoSettings servo_settings_;
   MotionMode servo_mode_{MotionMode::kJointPosition};  // 伺服运动模式: kJointPosition | kCartesianPosition

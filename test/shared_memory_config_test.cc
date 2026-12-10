@@ -535,3 +535,63 @@ TEST_CASE("CSP position difference feeds only selected Velocity Offset PDO") {
     }
     rocos::EcatConfig::getInstance(bus.id)->disconnect();
 }
+
+TEST_CASE("Impedance feedback reads actual mode and torque PDO, never the software mode") {
+    BusFixture bus(1,24);
+    auto& master=bus.master;
+    auto& slave=master.ecatBus->slaves[0];
+    slave.input_var_num=5;
+    slave.output_var_num=4;
+    bus.descriptor(slave.input_vars[2],"velocity",9,4);
+    bus.descriptor(slave.input_vars[3],"torque",13,2);
+    bus.descriptor(slave.input_vars[4],"Mode of operation display",15,1);
+    slave.input_vars[4].index=0x6061;
+    bus.descriptor(slave.output_vars[2],"target_torque",9,2);
+    bus.descriptor(slave.output_vars[3],"mode",11,1);
+    master.setSlaveInputVarValue<uint16_t>(0,0,0x1027);
+    master.setSlaveInputVarValue<int32_t>(0,2,200);
+    master.setSlaveInputVarValue<int16_t>(0,3,-120);
+    master.setSlaveInputVarValue<int8_t>(0,4,8);
+    REQUIRE(master.notifyClients());
+    rocos::HardwareConfig config;
+    rocos::Drive drive;
+    drive.id=0;
+    drive.joint_name="joint_1";
+    drive.inputs.status_word="status";
+    drive.inputs.position_actual_value="position";
+    drive.inputs.velocity_actual_value="velocity";
+    drive.inputs.torque_actual_value="torque";
+    drive.outputs.control_word="control";
+    drive.outputs.target_position="target";
+    drive.outputs.target_torque="target_torque";
+    drive.outputs.mode_of_operation="mode";
+    drive.transform.pos_per_unit=1000;
+    drive.transform.vel_per_unit=1000;
+    drive.transform.torque_per_unit=20;
+    drive.limit.effort=50;
+    config.drives.push_back(drive);
+    {
+        rocos::Hardware hardware(config,bus.id);
+        REQUIRE(hardware.SetJointBinding({0})==rocos::Result::NoError);
+        auto refresh=[&] {
+            master.ecatBus->timestamp=std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+        };
+        hardware.SetMode(10);
+        refresh();
+        rocos::TorqueControlFeedback feedback;
+        REQUIRE(hardware.ReadTorqueControlFeedback(feedback)==rocos::Result::NoError);
+        CHECK(feedback.modes[0]==8);
+        CHECK(feedback.status[0]==0x1027);
+        CHECK(feedback.sample.torque(0)==doctest::Approx(-6));
+        CHECK(feedback.sample.velocity(0)==doctest::Approx(.2));
+        const auto limits=hardware.GetTorqueControlLimits();
+        REQUIRE(limits.size()==1);
+        CHECK(limits[0].effort==50);
+        master.setSlaveInputVarValue<int8_t>(0,4,10);
+        refresh();
+        REQUIRE(hardware.ReadTorqueControlFeedback(feedback)==rocos::Result::NoError);
+        CHECK(feedback.modes[0]==10);
+    }
+    rocos::EcatConfig::getInstance(bus.id)->disconnect();
+}

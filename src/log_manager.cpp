@@ -21,12 +21,31 @@ const char* moduleName(LogModule module) {
         case LogModule::MoveJoint: return "MoveJoint";
         case LogModule::Hardware: return "Hardware";
         case LogModule::MoveServo: return "MoveServo";
+        case LogModule::JointImpedanceController: return "JointImpedanceController";
     }
     return "Unknown";
 }
 std::string eventMessage(const RtLogEvent& event) {
     const auto result = to_string(static_cast<Result>(event.code));
     switch (event.type) {
+        case LogEventType::ImpedanceForceActual:
+            return fmt::format("ForceLimit phase=actual_feedback cycle={} joint={} actual_torque={:.6f} Nm previous_sent={:.6f} Nm limit={:.6f} Nm",
+                               event.cycle,event.joint+1,event.value,event.lower,event.upper);
+        case LogEventType::ImpedanceForceRequested:
+            return fmt::format("ForceLimit phase=requested_before_rate cycle={} joint={} requested_torque={:.6f} Nm actual_torque={:.6f} Nm limit={:.6f} Nm",
+                               event.cycle,event.joint+1,event.value,event.lower,event.upper);
+        case LogEventType::ImpedanceForceLimited:
+            return fmt::format("ForceLimit phase=command_after_rate cycle={} joint={} limited_torque={:.6f} Nm actual_torque={:.6f} Nm limit={:.6f} Nm",
+                               event.cycle,event.joint+1,event.value,event.lower,event.upper);
+        case LogEventType::ImpedanceForceState:
+            return fmt::format("ForceLimit state cycle={} joint={} q={:.6f} rad q_des={:.6f} rad dq={:.6f} rad/s",
+                               event.cycle,event.joint+1,event.value,event.lower,event.upper);
+        case LogEventType::ImpedanceForceComponents:
+            return fmt::format("ForceLimit components cycle={} joint={} rigid={:.6f} Nm friction={:.6f} Nm spring={:.6f} Nm",
+                               event.cycle,event.joint+1,event.value,event.lower,event.upper);
+        case LogEventType::ImpedanceForceDamping:
+            return fmt::format("ForceLimit components cycle={} joint={} damping={:.6f} Nm requested_torque={:.6f} Nm previous_sent={:.6f} Nm (nan=unavailable for this sample)",
+                               event.cycle,event.joint+1,event.value,event.lower,event.upper);
         case LogEventType::ServoIkDiscontinuity:
             return fmt::format("servo_ik_discontinuity: joint {}, candidate={:.9f}, previous_accepted_ik={:.9f}, abs_delta={:.9f}, limit={:.9f} (joint units); candidate rejected.", event.joint + 1, event.value, event.lower, std::abs(event.value-event.lower), event.upper);
         case LogEventType::ServoReferenceDeviation:

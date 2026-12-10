@@ -69,6 +69,7 @@ struct AppConfig {
             if (!robot.IsMap()) throw std::invalid_argument("robot must contain a mapping");
             config.robot.servo = LoadServoSettings(robot["servo"]);
             config.robot.hardware_config = read(robot, "hardware_config", config.robot.hardware_config);
+            config.robot.impedance_config = read(robot, "impedance_config", std::string{});
             config.robot.ecat_id = read(robot, "ecat_id", config.robot.ecat_id);
             config.robot.urdf = read(robot, "urdf", config.robot.urdf);
             config.robot.base_link = read(robot, "base_link", config.robot.base_link);
@@ -109,6 +110,7 @@ struct AppConfig {
             path = (config_path.parent_path() / fs::path(path)).lexically_normal().string();
         };
         resolve(config.robot.hardware_config);
+        if (!config.robot.impedance_config.empty()) resolve(config.robot.impedance_config);
         resolve(config.robot.urdf);
         resolve(config.robot.joint_binding);
         resolve(config.robot.payload);

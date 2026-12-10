@@ -614,3 +614,24 @@ TEST_CASE_FIXTURE(ConfigFixture, "Velocity feedforward is optional and explicit 
         CHECK_THROWS(rocos::AppConfig::load(app.string()));
     }
 }
+
+TEST_CASE_FIXTURE(ConfigFixture, "Optional impedance model configuration follows declaring YAML") {
+    const auto app = composed();
+    SUBCASE("Missing config permits position mode") {
+        const auto config=rocos::AppConfig::load(app.string());
+        CHECK(config.robot.impedance_config.empty());
+    }
+    SUBCASE("Relative user override") {
+        overrideWith("robot: {impedance_config: identified/controller.yaml}\n");
+        const auto config=rocos::AppConfig::load(app.string());
+        CHECK(config.robot.impedance_config==(directory/"overrides/identified/controller.yaml").string());
+    }
+    SUBCASE("Relative manifest path") {
+        auto path=directory/"robots/talon/robot.yaml";
+        auto model=YAML::LoadFile(path.string());
+        model["impedance_config"]="identification/impedance.yaml";
+        write(path,model);
+        const auto config=rocos::AppConfig::load(app.string());
+        CHECK(config.robot.impedance_config==(directory/"robots/talon/identification/impedance.yaml").string());
+    }
+}

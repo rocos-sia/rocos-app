@@ -17,6 +17,7 @@
 // Shenyang Institute of Automation, Chinese Academy of Sciences.
 // email: luoyang@sia.cn
 
+#include "feedback_validation.hpp"
 #include "robot.hpp"
 
 #include <yaml-cpp/yaml.h>
@@ -243,7 +244,6 @@ namespace {
 
                 state<class RESETTING> + sml::on_entry<_> / action_resetting, // 12 RESETTING
                 state<class RESETTING> + event<EventDisabled> = state<class IDLE>, // 启动初始化完成后保持下使能空闲态
-                state<class RESETTING> + event<EventEnabled> = state<class STOPPED>, //    RESETTING->STOPPED
 
 
                 // ANY STATE JUMP TO ERROR_STATE
@@ -308,15 +308,34 @@ namespace rocos {
     void Robot::on_fsm_enabling() {
         log_ptr_->info("Robot enable requested.");
 
-        setEnabled();
+        if (!IsDisabled()) {
+            log_ptr_->error("Enable requires all drives disabled.");
+            hardware->RequestSafetyStop();
+            impl_->process_event(EventErrorOccurred{});
+            return;
+        }
+        const auto prepared=prepareDisabledCsp();
+        if (prepared!=Result::NoError) {
+            Logger::logCode(LogLevel::Error,"Robot",static_cast<int>(prepared),"Enable rejected: disabled CSP preparation failed: {}.",static_cast<int>(prepared));
+            hardware->RequestSafetyStop();
+            impl_->process_event(EventErrorOccurred{});
+            return;
+        }
+        try { setEnabled(); }
+        catch (...) {
+            hardware->RequestSafetyStop();
+            impl_->process_event(EventErrorOccurred{});
+            return;
+        }
 
-        if (IsEnabled()) {
-            startControlThread();
-
-            log_ptr_->info("Robot enable confirmed; transitioning to STOPPED.");
+        if (IsEnabled() && hardware->VerifyCspState(true,simulated_master_)==Result::NoError) {
+            log_ptr_->info("Robot enable confirmed in CSP; transitioning to STOPPED.");
             impl_->process_event(EventEnabled{});
+            // MoveHold 已由 STOPPED 入口建立后才启动实时控制。
+            startControlThread();
         } else {
-            log_ptr_->error("Robot enable was not confirmed; transitioning to ERROR_STATE.");
+            hardware->RequestSafetyStop();
+            log_ptr_->error("Robot enable/CSP was not confirmed; transitioning to ERROR_STATE.");
             if (const auto* drives = dynamic_cast<const Hardware*>(hardware.get())) {
                 drives->LogDriveStatus();
             }
@@ -435,8 +454,7 @@ namespace rocos {
       {
         std::lock_guard<std::mutex> lock(mtx_);
         if (hardware) {
-          try { hardware->ClearVelocityOffset(); }
-          catch (...) { hardware->RequestSafetyStop(); }
+          hardware->RequestSafetyStop();
         }
         if (motion) {
           if (auto* servo = dynamic_cast<MoveServo*>(motion.get())) {
@@ -480,54 +498,70 @@ namespace rocos {
 
     }
 
-    void Robot::on_fsm_resetting() {
-        log_ptr_->info("Robot entered RESETTING; clearing hardware faults and checking enable state.");
-
-        bool controller_reset_failed = false;
-        {
-            std::lock_guard<std::mutex> lock(mtx_);
-            if (motion) {
-                const Result motion_reset = motion->Reset();
-                if (motion_reset != Result::NoError && motion_reset != Result::PlanFinished) {
-                    Logger::logCode(LogLevel::Warn, "Robot", static_cast<int>(motion_reset), "ResetFault motion reset returned result={}.", static_cast<int>(motion_reset));
-                }
-                motion.reset();
-                if (executor) {
+    // 在控制线程已退出且外部命令串行化时调用；不执行任何上使能动作。
+    Result Robot::prepareDisabledCsp() {
+        if (!hardware || !model || !executor) return Result::ParameterPointerEqualsNullptr;
+        try {
+            // 锁存安全停止，阻止旧控制器析构时重新下发旧力矩/模式。
+            hardware->RequestSafetyStop();
+            {
+                std::lock_guard<std::mutex> lock(mtx_);
+                if (motion) {
+                    motion->Reset();
                     executor->SwitchMotion(nullptr);
+                    motion.reset();
                 }
+                if (controller && !controller->Reset()) return Result::JointStateError;
+                executor->SwitchController(nullptr);
+                controller.reset();
             }
-
-            if (controller && !controller->Reset()) {
-                log_ptr_->error("ResetFault controller reset failed; remaining in ERROR_STATE.");
-                controller_reset_failed = true;
+            const auto cleared=hardware->ClearFault();
+            if (cleared!=Result::NoError || !IsDisabled())
+                return cleared==Result::NoError ? Result::JointStateError : cleared;
+            FeedbackSnapshot sample;
+            auto rc=hardware->ReadFeedbackSnapshot(sample);
+            if (rc==Result::NoError) rc=ValidateFeedback(*model,*hardware,sample);
+            if (rc!=Result::NoError) return rc;
+            JntArray hold;
+            rc=hardware->PrepareCspHold(hold,simulated_master_);
+            if (rc!=Result::NoError) return rc;
+            auto position=std::make_unique<PositionController>();
+            rc=position->SetModel(model.get()); if (rc!=Result::NoError) return rc;
+            rc=position->SetHardware(hardware.get()); if (rc!=Result::NoError) return rc;
+            // 失败时先锁存安全停止，禁止临时控制器析构重新写输出。
+            rc=position->PrimePreparedHold(hold);
+            if (rc!=Result::NoError) { hardware->RequestSafetyStop(); return rc; }
+            auto new_motion=std::make_unique<MoveHold>(hold);
+            {
+                std::lock_guard<std::mutex> lock(mtx_);
+                controller=std::move(position);
+                motion=std::move(new_motion);
+                executor->SwitchController(controller.get());
+                executor->SwitchMotion(motion.get());
+                work_mode_="position";
             }
+            if (hardware->VerifyCspState(false,simulated_master_)!=Result::NoError)
+                return Result::JointStateError;
+            return Result::NoError;
+        } catch (const std::exception& e) {
+            hardware->RequestSafetyStop();
+            log_ptr_->error("Disabled CSP recovery failed: {}",e.what());
+            return Result::JointStateError;
         }
-        if (controller_reset_failed) {
+    }
+
+    void Robot::on_fsm_resetting() {
+        servo_watchdog_armed_.store(false);
+        log_ptr_->info("Robot entered RESETTING; recover disabled CSP hold.");
+        const auto rc=prepareDisabledCsp();
+        if (rc!=Result::NoError) {
+            hardware->RequestSafetyStop();
+            Logger::logCode(LogLevel::Error,"Robot",static_cast<int>(rc),"ResetFault safe CSP recovery failed: {}; remaining in ERROR_STATE.",static_cast<int>(rc));
             impl_->process_event(EventErrorOccurred{});
             return;
         }
-
-        if (hardware) {
-            const Result clear_result = hardware->ClearFault(); //TODO： 这一步会下使能
-            if (clear_result != Result::NoError &&
-                clear_result != Result::FunctionNotSupported) {
-                Logger::logCode(LogLevel::Error, "Robot", static_cast<int>(clear_result), "ResetFault hardware fault clear failed: result={}.", static_cast<int>(clear_result));
-                impl_->process_event(EventErrorOccurred{});
-                return;
-            }
-            if (clear_result == Result::FunctionNotSupported) {
-                log_ptr_->warn("Hardware does not implement ClearFault; continuing the enable-state check.");
-            }
-        }
-
-        if (IsEnabled()) {
-            log_ptr_->info("ResetFault completed and enable state confirmed; transitioning to STOPPED.");
-            impl_->process_event(EventEnabled{}); // 模拟初始化成功事件
-            startControlThread(); //TODO: 兼容设计，原本在Enabling中启动线程
-        } else {
-          log_ptr_->info("Robot initialization completed; remaining disabled in IDLE.");
-          impl_->process_event(EventDisabled{});
-        }
+        log_ptr_->info("ResetFault completed; position mode, current pose preloaded, outputs cleared; remaining disabled in IDLE.");
+        impl_->process_event(EventDisabled{});
     }
 
     void Robot::on_fsm_servoing() {
@@ -727,6 +761,8 @@ namespace rocos {
         joint_binding_path_ = config.joint_binding;
         load_params_path_ = config.payload;
         urdf_path_ = config.urdf;
+        impedance_config_path_ = config.impedance_config;
+        simulated_master_ = config.simulated_master;
         const auto hardware_config = config.hardware
                                          ? *config.hardware
                                          : Hardware::LoadConfigFromYAML(config.hardware_config);
@@ -769,15 +805,6 @@ namespace rocos {
         dt_=hardware->GetDt()/1000000.0; // 将微秒转换为秒
 
         executor->SwitchHardware(hardware.get());
-
-        motion = std::make_unique<MoveHold>(hardware->GetPosition());
-        executor->SwitchMotion(motion.get());
-
-        const Result work_mode_result = SetWorkMode("position");
-        if (work_mode_result != Result::NoError) {
-          Logger::logCode(LogLevel::Error, "Robot", static_cast<int>(work_mode_result), "Default robot work mode initialization failed: result={}.", static_cast<int>(work_mode_result));
-          throw std::runtime_error("Robot default work mode initialization failed");
-        }
 
         log_ptr_->info("Robot initialization started.");
         impl_->process_event(EventResetReq{}); // 进入初始化状态
@@ -898,18 +925,16 @@ namespace rocos {
     Result Robot::SetEnabled() {
         log_ptr_->info("Enable command received.");
 
-        //TODO: 代码清理 by think
-        // if (impl_->is(sml::state<class IDLE>) ||
-        //     impl_->is(sml::state<class ERROR_STATE>)) {
-        //     stopControlThread();
-        // }
-
+        auto command_lock=LockToolState();
+        if (!impl_->is(sml::state<class IDLE>)) return Result::JointStateError;
+        // 必须在 FSM 状态锁之外回收之前的控制线程。
+        stopControlThread();
         if (!impl_->process_event(EventEnableReq{})) {
             log_ptr_->error("Enable command rejected in the current robot state.");
             return Result::JointStateError;
         }
 
-        return Result::NoError;
+        return impl_->is(sml::state<class STOPPED>) && IsEnabled() ? Result::NoError : Result::JointStateError;
     }
 
     Result Robot::SetDisabled() {
@@ -935,24 +960,25 @@ namespace rocos {
     }
 
     Result Robot::ResetFault() {
+        auto command_lock=LockToolState();
         log_ptr_->info("ResetFault command received: state={}.", GetStateString());
         if (!impl_->is(sml::state<class ERROR_STATE>)) {
             log_ptr_->error("ResetFault rejected: state={} is not ERROR_STATE.", GetStateString());
             return Result::JointStateError;
         }
 
-        // stopControlThread(); //TODO： 代码清理 by think
+        stopControlThread(); // ERROR 状态下回收，不能持有 FSM 状态锁等待线程
 
         if (!impl_->process_event(EventResetReq{})) {
             log_ptr_->error("ResetFault state transition rejected: state={}.", GetStateString());
             return Result::JointStateError;
         }
 
-        if (impl_->is(sml::state<class STOPPED>) || impl_->is(sml::state<class IDLE>)) {
+        if (impl_->is(sml::state<class IDLE>) && IsDisabled() && work_mode_=="position") {
             return Result::NoError;
         }
 
-        log_ptr_->error("ResetFault did not reach STOPPED or IDLE: state={}.", GetStateString());
+        log_ptr_->error("ResetFault did not reach disabled CSP IDLE: state={}.", GetStateString());
         return Result::Fatal;
     }
 
@@ -971,12 +997,74 @@ namespace rocos {
         }
 
 
+        // 重选当前位置模式不重置旧轨迹基线。
+        if (mode=="position" && work_mode_=="position" &&
+            hardware->GetOutputSnapshot().mode==8) return Result::NoError;
+
+        if (mode=="position" && hardware->GetOutputSnapshot().mode==10) {
+            // 当前正式关节阻抗控制器析构无硬件写入；其他 CST 控制器暂不隐式交接。
+            auto state_lock=impl_->lockState();
+            if (!impl_->is(sml::state<class STOPPED>) || !IsEnabled()) return Result::JointStateError;
+            Result rc=Result::NoError;
+            bool failed_after_mode=false;
+            {
+                std::lock_guard<std::mutex> lock(mtx_);
+                if (!dynamic_cast<JointImpedanceController*>(controller.get())) {
+                    log_ptr_->error("Enabled CST to CSP handoff requires joint impedance; disable first for other controllers.");
+                    return Result::IllegalParameter;
+                }
+                auto position=std::make_unique<PositionController>();
+                rc=position->SetModel(model.get());
+                if (rc!=Result::NoError) return rc;
+                FeedbackSnapshot sample;
+                rc=hardware->ReadFeedbackSnapshot(sample);
+                if (rc==Result::NoError) rc=ValidateFeedback(*model,*hardware,sample);
+                if (rc!=Result::NoError) return rc;
+                JntArray hold;
+                rc=hardware->PrepareEnabledCspHold(hold);
+                if (rc!=Result::NoError) {
+                    failed_after_mode=hardware->SafetyStopRequested();
+                    Logger::logCode(LogLevel::Error,"Robot",static_cast<int>(rc),
+                                    "CST to CSP handoff rejected: result={}.",static_cast<int>(rc));
+                } else {
+                    // 一旦确认 CSP，无论后续初始化是否失败都不能再让旧 CST 控制器运行。
+                    try {
+                        rc=position->SetHardware(hardware.get());
+                        if (rc==Result::NoError) rc=position->PrimePreparedHold(hold,true);
+                        if (rc==Result::NoError) {
+                            auto new_hold=std::make_unique<MoveHold>(hold);
+                            executor->SwitchController(nullptr);
+                            controller.reset();
+                            controller=std::move(position);
+                            motion=std::move(new_hold);
+                            executor->SwitchMotion(motion.get());
+                            executor->SwitchController(controller.get());
+                            work_mode_="position";
+                        }
+                    } catch (const std::exception& e) {
+                        log_ptr_->error("CSP takeover initialization failed: {}.",e.what());
+                        rc=Result::JointStateError;
+                    }
+                    if (rc!=Result::NoError) {
+                        hardware->RequestSafetyStop();
+                        failed_after_mode=true;
+                    }
+                }
+            }
+            if (failed_after_mode) impl_->process_event(EventErrorOccurred{});
+            if (rc!=Result::NoError) return rc;
+            log_ptr_->info("Work mode changed to 'position'; CST to CSP confirmed, hold target synchronized.");
+            return Result::NoError;
+        }
+
         std::unique_ptr<ControllerInterface> new_controller;
 
         if (mode == "position") {
             new_controller = std::make_unique<PositionController>();
         } else if (mode == "jnt_imp") {
-            new_controller = std::make_unique<JointImpedanceController>();
+            if (!impl_->is(sml::state<class STOPPED>) || !IsEnabled()) return Result::NotEnabled;
+            if (hardware->GetOutputSnapshot().mode != 8) return Result::IllegalParameter;
+            new_controller = std::make_unique<JointImpedanceController>(impedance_config_path_, urdf_path_);
         } else if (mode == "jnt_admit_teach") {
             new_controller = std::make_unique<JointAdmittanceController>();
         } else if (mode == "cart_imp") {
@@ -1049,6 +1137,8 @@ namespace rocos {
                     return rc;
                 }
 
+                motion=std::make_unique<MoveHold>(hardware->GetCmdPosition());
+                executor->SwitchMotion(motion.get());
                 controller = std::move(fallback_controller);
                 if (!executor->SwitchController(controller.get())) {
                     log_ptr_->error("SetWorkMode fallback controller switch failed.");
@@ -1056,6 +1146,13 @@ namespace rocos {
                 }
                 work_mode_ = "position";
                 return rc;
+            }
+            if (auto* impedance = dynamic_cast<JointImpedanceController*>(new_controller.get())) {
+                motion = std::make_unique<MoveHold>(impedance->GetInitialPosition());
+                executor->SwitchMotion(motion.get());
+            } else if (mode=="position") {
+                motion=std::make_unique<MoveHold>(hardware->GetCmdPosition());
+                executor->SwitchMotion(motion.get());
             }
             controller = std::move(new_controller);
             if (!executor->SwitchController(controller.get())) {

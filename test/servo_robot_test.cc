@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -12,6 +13,8 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <yaml-cpp/yaml.h>
+#include "examples/dynamics_id/identified_joint_impedance.hpp"
 
 #include "src/robot_http_server.hpp"
 #include "src/lua_script_engine.hpp"
@@ -58,10 +61,17 @@ struct OfflineMaster {
     rocos::SharedMemoryConfig master{id};
     std::atomic<bool> running{true};
     std::atomic<bool> follow_targets{false};
+    std::atomic<bool> unsafe_enable{false};
+    std::atomic<int> forced_mode_display{-1};
+    std::atomic<int> csp_ack_delay_cycles{0};
+    std::atomic<int> stationary_jitter_counts{0};
+    std::atomic<int> displacement_at_csp_request_counts{0};
+    std::atomic<bool> unsafe_csp_handoff{false};
+    std::atomic<int> csp_handoff_frames{0};
     std::thread thread;
     OfflineMaster() {
         REQUIRE(master.createSharedMemory());
-        REQUIRE(master.createPdDataMemoryProvider(32, 32));
+        REQUIRE(master.createPdDataMemoryProvider(48, 48));
         auto& bus = *master.ecatBus;
         bus.slave_num = 2;
         bus.dt = 1000;
@@ -69,15 +79,21 @@ struct OfflineMaster {
         for (int i = 0; i < 2; ++i) {
             auto& slave = bus.slaves[i];
             slave.id = i;
-            slave.input_var_num = slave.output_var_num = 4;
-            descriptor(slave.input_vars[0], "status", i * 16, 2);
-            descriptor(slave.input_vars[1], "position", i * 16 + 2, 4);
-            descriptor(slave.input_vars[2], "velocity", i * 16 + 6, 4);
-            descriptor(slave.input_vars[3], "torque", i * 16 + 10, 2);
-            descriptor(slave.output_vars[0], "control", i * 16, 2);
-            descriptor(slave.output_vars[1], "mode", i * 16 + 2, 1);
-            descriptor(slave.output_vars[2], "target", i * 16 + 3, 4);
-            descriptor(slave.output_vars[3], "target_torque", i * 16 + 7, 2);
+            slave.input_var_num=5; slave.output_var_num=6;
+            descriptor(slave.input_vars[0], "status", i * 24, 2);
+            descriptor(slave.input_vars[1], "position", i * 24 + 2, 4);
+            descriptor(slave.input_vars[2], "velocity", i * 24 + 6, 4);
+            descriptor(slave.input_vars[3], "torque", i * 24 + 10, 2);
+            descriptor(slave.output_vars[0], "control", i * 24, 2);
+            descriptor(slave.output_vars[1], "mode", i * 24 + 2, 1);
+            descriptor(slave.output_vars[2], "target", i * 24 + 3, 4);
+            descriptor(slave.output_vars[3], "target_torque", i * 24 + 7, 2);
+            descriptor(slave.input_vars[4],"Mode of operation display",i*24+12,1);
+            slave.input_vars[4].index=0x6061;
+            descriptor(slave.output_vars[4],"Target Velocity",i*24+9,4);
+            slave.output_vars[4].index=0x60ff;
+            descriptor(slave.output_vars[5],"Velocity Offset",i*24+13,4);
+            slave.output_vars[5].index=0x60b1;
             master.setSlaveInputVarValue<uint16_t>(i, 0, 0x40);
             master.setSlaveInputVarValue<int32_t>(i, 1, i ? -500 : 1000);
             master.setSlaveInputVarValue<int32_t>(i, 2, 0);
@@ -85,14 +101,61 @@ struct OfflineMaster {
         }
         REQUIRE(master.publishReady());
         thread = std::thread([this] {
+            std::array<int8_t,2> previous_mode{};
+            std::array<int,2> delay{};
+            std::array<int16_t,2> previous_torque{}, held_torque{};
+            std::array<int32_t,2> jitter_base{};
+            bool jitter_active=false;
+            unsigned cycle=0;
             while (running.load()) {
+                ++cycle;
+                const auto jitter=stationary_jitter_counts.load();
+                if (jitter && !jitter_active)
+                    for (int i=0;i<2;++i) jitter_base[i]=master.getSlaveInputVarValue<int32_t>(i,1);
+                jitter_active=jitter!=0;
                 for (int i = 0; i < 2; ++i) {
+                    if (jitter_active)
+                        master.setSlaveInputVarValue<int32_t>(i,1,jitter_base[i]+(cycle%2 ? jitter : 0));
                     const auto control =
                         master.getSlaveOutputVarValue<uint16_t>(i, 0);
+                    const auto mode=master.getSlaveOutputVarValue<int8_t>(i,1);
+                    const auto previous_status=master.getSlaveInputVarValue<uint16_t>(i,0);
+                    const auto torque=master.getSlaveOutputVarValue<int16_t>(i,3);
+                    if (previous_mode[i]==10 && mode==8 && (previous_status&0x6f)==0x27) {
+                        delay[i]=csp_ack_delay_cycles.load();
+                        held_torque[i]=previous_torque[i];
+                        if (std::abs(int64_t(master.getSlaveOutputVarValue<int32_t>(i,2))-
+                                     master.getSlaveInputVarValue<int32_t>(i,1))>jitter ||
+                            torque!=held_torque[i]) unsafe_csp_handoff.store(true);
+                        const auto drift=displacement_at_csp_request_counts.load();
+                        if (drift && i==0)
+                            master.setSlaveInputVarValue<int32_t>(i,1,
+                                master.getSlaveOutputVarValue<int32_t>(i,2)+drift);
+                    }
+                    const auto forced=forced_mode_display.load();
+                    int8_t report=forced<0 ? mode : static_cast<int8_t>(forced);
+                    if (delay[i]>0) {
+                        report=10;
+                        if (torque!=held_torque[i]) unsafe_csp_handoff.store(true);
+                        --delay[i];
+                        ++csp_handoff_frames;
+                    }
+                    previous_mode[i]=mode;
+                    previous_torque[i]=torque;
                     uint16_t status = 0x40;
                     if ((control & 0x8f) == 0x06) status = 0x21;
                     if ((control & 0x8f) == 0x07) status = 0x23;
-                    if ((control & 0x8f) == 0x0f) status = 0x27;
+                    if ((control & 0x8f) == 0x0f) status = report==10 ? 0x1027 : 0x27;
+                    if ((status&0x6f)==0x27 && (previous_status&0x6f)!=0x27) {
+                        if (mode!=8 ||
+                            std::abs(int64_t(master.getSlaveOutputVarValue<int32_t>(i,2))-
+                                     master.getSlaveInputVarValue<int32_t>(i,1))>jitter ||
+                            master.getSlaveOutputVarValue<int16_t>(i,3)!=0 ||
+                            master.getSlaveOutputVarValue<int32_t>(i,4)!=0 ||
+                            master.getSlaveOutputVarValue<int32_t>(i,5)!=0)
+                            unsafe_enable.store(true);
+                    }
+                    master.setSlaveInputVarValue<int8_t>(i,4,report);
                     master.setSlaveInputVarValue<uint16_t>(i, 0, status);
                     if (follow_targets && status == 0x27) {
                         const auto previous = master.getSlaveInputVarValue<int32_t>(i, 1);
@@ -332,32 +395,27 @@ TEST_CASE("CSP jog starts from the held target despite J2 feedback lag") {
     CHECK_FALSE(robot.hardware->SafetyStopRequested());
 }
 
-TEST_CASE("CSP enable holds Target Position while disabled state follows feedback") {
+TEST_CASE("Every CSP enable resets stale targets to disabled actual position") {
     OfflineMaster offline;
     rocos::Robot robot(offline.config());
-    auto target = robot.hardware->GetPosition();
-    target(0) = .002;
+    auto target=robot.hardware->GetPosition();
+    target(0)=.002;
     robot.hardware->SetPosition(target);
-
-    REQUIRE(robot.SetEnabled() == Result::NoError);
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    REQUIRE(robot.GetStateString() == "STOPPED");
-    CHECK(robot.hardware->GetCmdPosition()(0) == doctest::Approx(.002));
-
-    REQUIRE(robot.SetDisabled() == Result::NoError);
-    REQUIRE(robot.GetStateString() == "IDLE");
-    // 下使能后反馈发生变化，查询应读取新反馈，PDO 目标仍保留原值。
-    offline.master.setSlaveInputVarValue<int32_t>(0, 1, 1200);
-    const auto state = robot.GetRobotStateSnapshot();
+    REQUIRE(robot.SetEnabled()==Result::NoError);
+    REQUIRE(robot.GetStateString()=="STOPPED");
+    CHECK(robot.hardware->GetCmdPosition()(0)==doctest::Approx(0));
+    REQUIRE(robot.SetDisabled()==Result::NoError);
+    REQUIRE(robot.GetStateString()=="IDLE");
+    offline.master.setSlaveInputVarValue<int32_t>(0,1,1200);
+    const auto state=robot.GetRobotStateSnapshot();
     CHECK_FALSE(state.is_enabled);
-    REQUIRE(state.joints.size() == 2);
-    CHECK(state.joints[0].position == doctest::Approx(.001));
-    CHECK(robot.hardware->GetCmdPosition()(0) == doctest::Approx(.002));
-
-    REQUIRE(robot.SetEnabled() == Result::NoError);
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    CHECK(robot.GetStateString() == "STOPPED");
-    CHECK(robot.hardware->GetCmdPosition()(0) == doctest::Approx(.002));
+    REQUIRE(state.joints.size()==2);
+    CHECK(state.joints[0].position==doctest::Approx(.001));
+    CHECK(robot.hardware->GetCmdPosition()(0)==doctest::Approx(0));
+    REQUIRE(robot.SetEnabled()==Result::NoError);
+    CHECK(robot.GetStateString()=="STOPPED");
+    CHECK(robot.hardware->GetCmdPosition()(0)==doctest::Approx(.001));
+    CHECK_FALSE(offline.unsafe_enable.load());
 }
 
 TEST_CASE("librocos actual HTTP and UDP joint servo with offline master") {
@@ -940,4 +998,213 @@ TEST_CASE_FIXTURE(Fixture, "RCI takeover and start serialize session admission")
         CHECK(snapshot.rci["enabled"] == false);
         CHECK(snapshot.rci["control_active"] == false);
     }
+}
+
+TEST_CASE("Reset from actual identified CST fault restores disabled CSP and safely re-enables at new pose") {
+    OfflineMaster offline;
+    auto config=offline.config();
+    char pattern[]="/tmp/rocos-reset-impedance-XXXXXX";
+    auto* temp=mkdtemp(pattern);
+    REQUIRE(temp!=nullptr);
+    struct Cleanup { std::filesystem::path p; ~Cleanup(){std::filesystem::remove_all(p);} } cleanup{temp};
+    const auto base=std::filesystem::path(SERVO_TEST_DATA);
+    auto y=YAML::LoadFile((base/"controller.yaml").string());
+    for (auto key:{"urdf","hardware","rigid_model","friction"}) y[key]=(base/y[key].as<std::string>()).string();
+    y["gravity_preload_error_limit"]=YAML::Load("[0.5,0.5]");
+    config.impedance_config=(cleanup.p/"controller.yaml").string();
+    std::ofstream(config.impedance_config)<<y;
+    rocos::Robot robot(config);
+    REQUIRE(robot.GetStateString()=="IDLE");
+    REQUIRE(robot.SetEnabled()==Result::NoError);
+    REQUIRE_FALSE(offline.unsafe_enable.load());
+    // 提供与已辨识模型一致的实测 CSP 保持力矩，随后切 CST。
+    rocos::IdentifiedJointImpedanceController reference(config.impedance_config);
+    const auto pose=robot.hardware->GetPosition();
+    const Eigen::VectorXd gravity=reference.gravityTorque(pose.data);
+    offline.master.setSlaveInputVarValue<int16_t>(0,3,static_cast<int16_t>(std::round(gravity[0]*10)));
+    offline.master.setSlaveInputVarValue<int16_t>(1,3,static_cast<int16_t>(std::round(gravity[1]*20)));
+    REQUIRE(robot.SetWorkMode("jnt_imp")==Result::NoError);
+    REQUIRE(robot.GetRobotStateSnapshot().work_mode=="jnt_imp");
+    REQUIRE(offline.master.getSlaveOutputVarValue<int8_t>(0,1)==10);
+    offline.master.setSlaveInputVarValue<int16_t>(1,3,700); // 35 Nm > 30 Nm
+    const auto until=[&](const char* state) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        do {
+            if(robot.GetStateString()==state) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } while(std::chrono::steady_clock::now()<deadline);
+        return false;
+    };
+    REQUIRE(until("ERROR_STATE"));
+    REQUIRE(robot.hardware->SafetyStopRequested());
+    // 模拟失能后的机械位置变化与残留输出。
+    offline.master.setSlaveInputVarValue<int16_t>(1,3,0);
+    offline.master.setSlaveInputVarValue<int32_t>(0,1,3000);
+    offline.master.setSlaveInputVarValue<int32_t>(1,1,-1200);
+    for(int i=0;i<2;++i) {
+        offline.master.setSlaveOutputVarValue<int32_t>(i,2,123456);
+        offline.master.setSlaveOutputVarValue<int16_t>(i,3,111);
+        offline.master.setSlaveOutputVarValue<int32_t>(i,4,222);
+        offline.master.setSlaveOutputVarValue<int32_t>(i,5,333);
+    }
+    REQUIRE(robot.ResetFault()==Result::NoError);
+    REQUIRE(robot.GetStateString()=="IDLE");
+    CHECK(robot.GetRobotStateSnapshot().work_mode=="position");
+    CHECK(robot.IsDisabled());
+    for(int i=0;i<2;++i) {
+        CHECK(offline.master.getSlaveOutputVarValue<int8_t>(i,1)==8);
+        CHECK(offline.master.getSlaveInputVarValue<int8_t>(i,4)==8);
+        CHECK(offline.master.getSlaveOutputVarValue<int32_t>(i,2)==offline.master.getSlaveInputVarValue<int32_t>(i,1));
+        CHECK(offline.master.getSlaveOutputVarValue<int16_t>(i,3)==0);
+        CHECK(offline.master.getSlaveOutputVarValue<int32_t>(i,4)==0);
+        CHECK(offline.master.getSlaveOutputVarValue<int32_t>(i,5)==0);
+    }
+    // Reset 与再次使能之间发生新的手动位置变化，必须重新同步。
+    offline.master.setSlaveInputVarValue<int32_t>(0,1,4000);
+    offline.master.setSlaveInputVarValue<int32_t>(1,1,-1500);
+    REQUIRE(robot.SetEnabled()==Result::NoError);
+    REQUIRE(robot.GetStateString()=="STOPPED");
+    CHECK(robot.GetRobotStateSnapshot().work_mode=="position");
+    CHECK_FALSE(offline.unsafe_enable.load());
+    CHECK(offline.master.getSlaveOutputVarValue<int32_t>(0,2)==4000);
+    CHECK(offline.master.getSlaveOutputVarValue<int32_t>(1,2)==-1500);
+    CHECK(offline.master.getSlaveOutputVarValue<int16_t>(0,3)==0);
+    CHECK(offline.master.getSlaveOutputVarValue<int16_t>(1,3)==0);
+    CHECK(robot.SetDisabled()==Result::NoError);
+}
+
+TEST_CASE("Re-enable is rejected if actual 6061 does not confirm CSP") {
+    OfflineMaster offline;
+    rocos::Robot robot(offline.config());
+    REQUIRE(robot.GetStateString()=="IDLE");
+    offline.forced_mode_display.store(10);
+    CHECK(robot.SetEnabled()!=Result::NoError);
+    CHECK(robot.GetStateString()=="ERROR_STATE");
+    CHECK_FALSE(robot.IsEnabled());
+    CHECK_FALSE(offline.unsafe_enable.load());
+}
+
+
+TEST_CASE("Identified CST to CSP holds the actual pose without replaying old impedance target") {
+    OfflineMaster offline;
+    auto config=offline.config();
+    char pattern[]="/tmp/rocos-handoff-impedance-XXXXXX";
+    auto* temp=mkdtemp(pattern);
+    REQUIRE(temp!=nullptr);
+    struct Cleanup { std::filesystem::path p; ~Cleanup(){std::filesystem::remove_all(p);} } cleanup{temp};
+    const auto base=std::filesystem::path(SERVO_TEST_DATA);
+    auto y=YAML::LoadFile((base/"controller.yaml").string());
+    for (auto key:{"urdf","hardware","rigid_model","friction"}) y[key]=(base/y[key].as<std::string>()).string();
+    y["gravity_preload_error_limit"]=YAML::Load("[0.5,0.5]");
+    config.impedance_config=(cleanup.p/"controller.yaml").string();
+    std::ofstream(config.impedance_config)<<y;
+    rocos::Robot robot(config);
+    REQUIRE(robot.GetStateString()=="IDLE");
+    REQUIRE(robot.SetEnabled()==Result::NoError);
+    rocos::IdentifiedJointImpedanceController reference(config.impedance_config);
+    const Eigen::VectorXd gravity=reference.gravityTorque(robot.hardware->GetPosition().data);
+    offline.master.setSlaveInputVarValue<int16_t>(0,3,static_cast<int16_t>(std::round(gravity[0]*10)));
+    offline.master.setSlaveInputVarValue<int16_t>(1,3,static_cast<int16_t>(std::round(gravity[1]*20)));
+    REQUIRE(robot.SetWorkMode("jnt_imp")==Result::NoError);
+    // 阻抗平衡点与实际位置相差 0.006 rad，若重放旧目标将在 1 ms 超速。
+    offline.master.setSlaveInputVarValue<int32_t>(0,1,2200);
+    offline.master.setSlaveInputVarValue<int32_t>(1,1,-900);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    REQUIRE(robot.GetStateString()=="STOPPED");
+    REQUIRE(robot.hardware->GetOutputSnapshot().mode==10);
+    SUBCASE("all drives confirm CSP after several cycles") {
+        offline.csp_ack_delay_cycles.store(4);
+        REQUIRE(robot.SetWorkMode("position")==Result::NoError);
+        CHECK(offline.csp_handoff_frames.load()>=8);
+        CHECK_FALSE(offline.unsafe_csp_handoff.load());
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(robot.GetStateString()=="STOPPED");
+        CHECK(robot.GetRobotStateSnapshot().work_mode=="position");
+        CHECK(robot.IsEnabled());
+        CHECK_FALSE(robot.hardware->SafetyStopRequested());
+        CHECK(offline.master.getSlaveOutputVarValue<int32_t>(0,2)==2200);
+        CHECK(offline.master.getSlaveOutputVarValue<int32_t>(1,2)==-900);
+        for (int i=0;i<2;++i) {
+            CHECK(offline.master.getSlaveInputVarValue<int8_t>(i,4)==8);
+            CHECK(offline.master.getSlaveOutputVarValue<int16_t>(i,3)==0);
+            CHECK(offline.master.getSlaveOutputVarValue<int32_t>(i,5)==0);
+        }
+        CHECK(robot.SetDisabled()==Result::NoError);
+    }
+    SUBCASE("normal three-count encoder jitter is accepted without changing the fixed target") {
+        offline.stationary_jitter_counts.store(3);
+        offline.csp_ack_delay_cycles.store(4);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        REQUIRE(robot.SetWorkMode("position")==Result::NoError);
+        CHECK_FALSE(offline.unsafe_csp_handoff.load());
+        const auto target=offline.master.getSlaveOutputVarValue<int32_t>(0,2);
+        CHECK(target>=2200);
+        CHECK(target<=2203);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(robot.GetStateString()=="STOPPED");
+        CHECK(robot.IsEnabled());
+        CHECK(offline.master.getSlaveOutputVarValue<int32_t>(0,2)==target);
+        CHECK_FALSE(robot.hardware->SafetyStopRequested());
+        offline.stationary_jitter_counts.store(0);
+        CHECK(robot.SetDisabled()==Result::NoError);
+    }
+    SUBCASE("position drift outside tolerance after mode request remains a safety stop") {
+        offline.displacement_at_csp_request_counts.store(10);
+        offline.csp_ack_delay_cycles.store(4);
+        CHECK(robot.SetWorkMode("position")!=Result::NoError);
+        CHECK(robot.GetStateString()=="ERROR_STATE");
+        CHECK(robot.hardware->SafetyStopRequested());
+    }
+    SUBCASE("missing CSP confirmation causes safety stop") {
+        offline.forced_mode_display.store(10);
+        CHECK(robot.SetWorkMode("position")!=Result::NoError);
+        CHECK(robot.GetStateString()=="ERROR_STATE");
+        CHECK(robot.hardware->SafetyStopRequested());
+    }
+    SUBCASE("moving while in CST rejects handoff without switching mode") {
+        offline.master.setSlaveInputVarValue<int32_t>(0,2,10000);
+        CHECK(robot.SetWorkMode("position")==Result::SpeedLimit);
+        CHECK(robot.GetRobotStateSnapshot().work_mode=="jnt_imp");
+        CHECK(offline.master.getSlaveOutputVarValue<int8_t>(0,1)==10);
+        CHECK_FALSE(robot.hardware->SafetyStopRequested());
+        offline.master.setSlaveInputVarValue<int32_t>(0,2,0);
+        CHECK(robot.SetDisabled()==Result::NoError);
+    }
+}
+
+
+TEST_CASE("Disabled CSP reset and re-enable accept bounded stationary encoder quantization") {
+    OfflineMaster offline;
+    offline.stationary_jitter_counts.store(3);
+    rocos::Robot robot(offline.config());
+    REQUIRE(robot.GetStateString()=="IDLE");
+    REQUIRE(robot.SetEnabled()==Result::NoError);
+    CHECK(robot.GetStateString()=="STOPPED");
+    CHECK_FALSE(offline.unsafe_enable.load());
+    REQUIRE(robot.SetDisabled()==Result::NoError);
+    offline.forced_mode_display.store(10);
+    REQUIRE(robot.SetEnabled()!=Result::NoError);
+    REQUIRE(robot.GetStateString()=="ERROR_STATE");
+    offline.forced_mode_display.store(-1);
+    REQUIRE(robot.ResetFault()==Result::NoError);
+    CHECK(robot.GetStateString()=="IDLE");
+    CHECK(robot.IsDisabled());
+    REQUIRE(robot.SetEnabled()==Result::NoError);
+    CHECK(robot.GetStateString()=="STOPPED");
+    CHECK_FALSE(offline.unsafe_enable.load());
+    CHECK_FALSE(robot.hardware->SafetyStopRequested());
+    offline.stationary_jitter_counts.store(0);
+    CHECK(robot.SetDisabled()==Result::NoError);
+}
+
+TEST_CASE("Disabled CSP preparation rejects motion beyond stationary quantization") {
+    OfflineMaster offline;
+    rocos::Robot robot(offline.config());
+    REQUIRE(robot.GetStateString()=="IDLE");
+    offline.stationary_jitter_counts.store(10);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(robot.SetEnabled()!=Result::NoError);
+    CHECK(robot.GetStateString()=="ERROR_STATE");
+    CHECK_FALSE(robot.IsEnabled());
+    CHECK(robot.hardware->SafetyStopRequested());
 }

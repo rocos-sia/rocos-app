@@ -35,6 +35,14 @@ struct FeedbackSnapshot {
   JntArray position, velocity, torque, load;
   uint64_t sample_time_ns{0}, source_time_us{0};
 };
+struct TorqueControlFeedback {
+  FeedbackSnapshot sample;
+  std::vector<int8_t> modes;
+  std::vector<uint16_t> status;
+};
+struct TorqueControlLimits {
+  double lower, upper, velocity, effort, torque_rate;
+};
 struct OutputSnapshot {
   JntArray position, torque;
   int8_t mode{0};
@@ -51,6 +59,11 @@ class HardwareInterface : public DriveInterface,
   virtual void ClearVelocityOffset() {}
 
   /// @brief 清除硬件/驱动报警。实现层应清除 Fault/Alarm，但不直接进入运动使能态。
+  // 在已下使能状态预置当前实际位置并清除运动输出；绝不发送上使能控制字。
+  virtual Result PrepareCspHold(JntArray&, bool /*simulation*/) { return Result::ResourceUnavailable; }
+  // 已使能 CST→CSP：先预置实际位置，再确认 CSP，最后清零旧力矩。
+  virtual Result PrepareEnabledCspHold(JntArray&) { return Result::ResourceUnavailable; }
+  virtual Result VerifyCspState(bool /*enabled*/, bool /*simulation*/) const { return Result::ResourceUnavailable; }
   virtual Result ClearFault() {
     return Result::FunctionNotSupported;
   }
@@ -64,6 +77,9 @@ class HardwareInterface : public DriveInterface,
   }
   virtual Result CheckFeedbackFreshness(uint64_t) const { return Result::NoError; }
   virtual OutputSnapshot GetOutputSnapshot() const { return {}; }
+  // 必须是真实的 6061/6041/6077 反馈；不支持的硬件拒绝力矩控制。
+  virtual Result ReadTorqueControlFeedback(TorqueControlFeedback&) { return Result::ResourceUnavailable; }
+  virtual std::vector<TorqueControlLimits> GetTorqueControlLimits() const { return {}; }
   /// @brief 已下发的关节位置目标，按 model index 排列；真实硬件从输出 PDO 读回。
   virtual JntArray GetCmdPosition() const { return GetOutputSnapshot().position; }
   virtual void RequestSafetyStop() noexcept { try { SetDisabled(); } catch (...) {} }
