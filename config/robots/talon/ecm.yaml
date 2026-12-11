@@ -16,6 +16,6 @@ master:
   instance: 2
   mode: polling
   state: op
-  license: D783FABB-D1036502-0DC63002
+  license: ''  # 实际授权通过现场工程配置填写
   maxbusslaves: 256
   mbxsrv: null
