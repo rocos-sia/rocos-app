@@ -48,24 +48,24 @@ namespace rocos {
         bool SwitchMotion(MotionInterface *new_motion);
 
         inline Result Stop() {
-            if (motion_) {
-                return motion_->Stop();
-            } else
-                return Result::Fatal;
+            if (!motion_) return Result::Fatal;
+            const auto result = motion_->Stop();
+            if (result == Result::NoError) pause_completion_ = PauseCompletion::Inactive;
+            return result;
         }
 
         inline Result Resume() {
-            if (motion_) {
-                return motion_->Resume();
-            } else
-                return Result::Fatal;
+            if (!motion_) return Result::Fatal;
+            const auto result = motion_->Resume();
+            if (result == Result::NoError) pause_completion_ = PauseCompletion::Inactive;
+            return result;
         }
 
         inline Result Pause() {
-            if (motion_) {
-                return motion_->Pause();
-            } else
-                return Result::Fatal;
+            if (!motion_) return Result::Fatal;
+            const auto result = motion_->Pause();
+            if (result == Result::NoError) pause_completion_ = PauseCompletion::Pending;
+            return result;
         }
 
         inline bool CanPause() const {
@@ -91,6 +91,9 @@ namespace rocos {
 
 
     private:
+        enum class PauseCompletion { Inactive, Pending, Reported };
+        PauseCompletion pause_completion_{PauseCompletion::Inactive};
+
         //TODO: 之所以保存接口的裸指针，是因为Executor只是拼装作用，不管理指针的生命周期
         MotionInterface *motion_{nullptr};
         ControllerInterface *controller_{nullptr};

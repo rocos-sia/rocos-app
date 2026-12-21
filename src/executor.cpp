@@ -153,6 +153,9 @@ Result Executor::Update() {
   profiler_->MeasureEnd(kExecutorMeasurement);
 
   if (sum > 0) {
+    // 暂停减速完成后，规划器会持续报告到位。保持每周期校验和输出，只通知 FSM 一次。
+    if (pause_completion_ == PauseCompletion::Reported) return complete(Result::NoError);
+    if (pause_completion_ == PauseCompletion::Pending) pause_completion_ = PauseCompletion::Reported;
     return complete(Result::PlanFinished);
   }
 
@@ -172,6 +175,7 @@ bool Executor::SwitchHardware(HardwareInterface* new_hardware) {
 }
 
 bool Executor::SwitchMotion(MotionInterface* new_motion) {
+  pause_completion_ = PauseCompletion::Inactive;
   motion_ = new_motion; // 资源释放只需在子类析构处理，这里只需要直接替换
   return true;
 }

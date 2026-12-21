@@ -27,6 +27,8 @@
 
 #include <test/doctest.h>
 
+#include "src/executor.hpp"
+#include "src/move_joint.hpp"
 #include "src/position_controller.hpp"
 
 // ==========================================================================
@@ -694,6 +696,55 @@ TEST_CASE("PositionController - 完整调用链") {
 
         auto upd_res = ctrl.UpdateCmd(q_cmd);
         CHECK(upd_res == rocos::Result::NoError);
+    }
+}
+
+TEST_CASE("Executor reports pause completion once while maintaining position output") {
+    using rocos::Result;
+    FakeHardware hw;
+    FakeModel model;
+    hw.fake_position_ = rocos::JntArray(3);
+    model.SetLimits(3, -1, 1, 2);
+    rocos::PositionController ctrl;
+    REQUIRE(ctrl.SetHardware(&hw) == Result::NoError);
+    REQUIRE(ctrl.SetModel(&model) == Result::NoError);
+    auto goal = hw.fake_position_;
+    goal(0) = 0.25;
+    rocos::MoveJoint move(hw.fake_position_, goal);
+    REQUIRE(move.Reset() == Result::NoError);
+    rocos::Executor executor(&move, &ctrl, &hw);
+    const auto runUntilFinished = [&] {
+        auto result = Result::NoError;
+        for (int i = 0; i < 5000 && result == Result::NoError; ++i) result = executor.Update();
+        return result;
+    };
+    for (int i = 0; i < 100; ++i) REQUIRE(executor.Update() == Result::NoError);
+    REQUIRE(executor.Pause() == Result::NoError);
+    REQUIRE(runUntilFinished() == Result::PlanFinished);
+    const double held = hw.last_set_position_(0);
+    REQUIRE(held < goal(0));
+    const int writes = hw.set_position_count_;
+    for (int i = 0; i < 50; ++i) {
+        REQUIRE(executor.Update() == Result::NoError);
+        CHECK(hw.last_set_position_(0) == doctest::Approx(held));
+    }
+    CHECK(hw.set_position_count_ == writes + 50);
+
+    SUBCASE("resume completes at the original goal") {
+        REQUIRE(executor.Resume() == Result::NoError);
+        REQUIRE(runUntilFinished() == Result::PlanFinished);
+        CHECK(hw.last_set_position_(0) == doctest::Approx(goal(0)));
+    }
+    SUBCASE("stop completes at the held position") {
+        REQUIRE(executor.Stop() == Result::NoError);
+        REQUIRE(runUntilFinished() == Result::PlanFinished);
+        CHECK(hw.last_set_position_(0) == doctest::Approx(held));
+    }
+    SUBCASE("stale feedback still stops output") {
+        hw.stale_feedback = true;
+        CHECK(executor.Update() == Result::LostHeartbeat);
+        CHECK(hw.set_position_count_ == writes + 50);
+        CHECK(hw.safety_stops == 1);
     }
 }
 
