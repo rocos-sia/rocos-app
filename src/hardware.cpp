@@ -3,6 +3,9 @@
 //
 
 #include "hardware.hpp"
+#ifdef ROCOS_ENABLE_TRACE
+#include "trace/recorder.hpp"
+#endif
 
 #include <yaml-cpp/yaml.h>
 
@@ -1811,6 +1814,46 @@ void Hardware::RequestSafetyStop() noexcept {
         if (cache.control_word) cache.control_word.write(0x0002);
     try { ClearVelocityOffset(); } catch (...) {}
 }
+#ifdef ROCOS_ENABLE_TRACE
+// Sample the actual PDO slots after UpdateCmd. A stable stamp is only a
+// best-effort consistency check; the v2 bus does not publish an atomic frame.
+void CycleSampler::sample(HardwareInterface* hardware, trace::Cycle& cycle) noexcept {
+    auto* hw = dynamic_cast<Hardware*>(hardware);
+    if (!hw) return;
+    const auto& shm = *hw->ec_ptr_;
+    cycle.dt_us = hw->GetDt();
+    cycle.source_us = shm.getTimestamp();
+    cycle.heartbeat_ns = atomicLoad(shm.ecatBus->heartbeat_mono_ns);
+    cycle.count = std::min<size_t>(hw->ModelJointCount(), std::size(cycle.joints));
+    const auto missing = std::numeric_limits<double>::quiet_NaN();
+    for (size_t i = 0; i < cycle.count; ++i) {
+        auto& j = cycle.joints[i];
+        const auto id = hw->DriveIdByModelIndex(i);
+        const int idx = hw->getDriveIdx(id);
+        if (idx < 0) {
+            cycle.count = 0;
+            return;
+        }
+        const auto& p = hw->drive_pdo_cache_[idx];
+        const auto& drive = hw->config_.drives[idx];
+        const auto& scale = drive.transform;
+        j.position = p.position_actual_value ? hw->GetJointPosition(id) : missing;
+        j.velocity = p.velocity_actual_value ? hw->GetJointVelocity(id) : missing;
+        j.torque = p.torque_actual_value ? hw->GetJointTorque(id) : missing;
+        const bool load = drive.torque_source == TorqueSource::SecondaryPosition
+                              ? bool(p.secondary_position_value) : bool(p.load_torque_value);
+        j.load = load ? hw->GetJointLoadTorque(id) : missing;
+        j.status_word = p.status_word ? p.status_word.read() : missing;
+        j.mode = p.mode_of_operation ? p.mode_of_operation.read() : missing;
+        j.position_target = p.target_position ? hw->cntToUnit(drive, p.target_position.read()) : missing;
+        j.velocity_target = p.target_velocity ? p.target_velocity.read() / scale.vel_per_unit / scale.ratio : missing;
+        j.torque_target = p.target_torque ? hw->torqueToUnit(drive, p.target_torque.read()) : missing;
+        j.following_error = j.mode == 8 ? j.position_target - j.position : missing;
+    }
+    if (cycle.source_us != static_cast<uint64_t>(shm.getTimestamp())) cycle.flags |= 1;
+}
+#endif
+
 OutputSnapshot Hardware::GetOutputSnapshot() const {
     std::lock_guard<std::mutex> lock(output_mutex_);
     return output_snapshot_;

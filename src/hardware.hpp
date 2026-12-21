@@ -186,7 +186,9 @@ struct HardwareConfig {
 // ==========================================================================
 // 硬件抽象层
 // ==========================================================================
+struct CycleSampler;
 class Hardware : public HardwareInterface {
+    friend struct CycleSampler;
 public:
     /// @brief 从 YAML 配置文件构造硬件抽象层
     /// @param yaml_file_path 硬件描述 YAML 文件路径

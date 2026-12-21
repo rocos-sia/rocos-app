@@ -19,6 +19,9 @@
 
 #include "feedback_validation.hpp"
 #include "robot.hpp"
+#ifdef ROCOS_ENABLE_TRACE
+#include "trace/recorder.hpp"
+#endif
 
 #include <yaml-cpp/yaml.h>
 
@@ -97,10 +100,13 @@ namespace {
     struct EventDisabled {
     }; // 机器人已下使能事件
     struct EventErrorOccurred {
+        rocos::Result reason{rocos::Result::Fatal};
     }; // 发生错误
     struct EventStartFailedReq {
+        rocos::Result reason{rocos::Result::Fatal};
     }; // 启动失败请求
-    struct EventPauseFailed { //TODO: 暂停失败很危险，应该删除 by think
+    struct EventPauseFailed {
+        rocos::Result reason{rocos::Result::Fatal}; //TODO: 暂停失败很危险，应该删除 by think
     };
 
     struct EventSuccessed {
@@ -268,7 +274,12 @@ namespace {
 namespace rocos {
     class Robot::Impl {
     public:
-        explicit Impl(Robot &owner) : sm_{owner} {
+        explicit Impl(Robot &owner)
+#ifdef ROCOS_ENABLE_TRACE
+            : sm_{owner, changes_} {
+#else
+            : sm_{owner} {
+#endif
         }
 
         // 运动线程与 HTTP 线程都会触发事件，必须串行化处理。
@@ -285,7 +296,20 @@ namespace rocos {
                 command_lock.lock();
             }
             std::lock_guard<std::recursive_mutex> lock(mtx_);
+#ifdef ROCOS_ENABLE_TRACE
+            changes_.event = sml::aux::get_type_name<Event>();
+            changes_.code = 0;
+            if constexpr (std::is_same_v<Event, EventErrorOccurred> ||
+                          std::is_same_v<Event, EventStartFailedReq> ||
+                          std::is_same_v<Event, EventPauseFailed>) {
+                changes_.code = static_cast<int>(event.reason);
+            }
+            const bool accepted = sm_.process_event(event);
+            if (!accepted) changes_.record(changes_.state, changes_.state, false);
+            return accepted;
+#else
             return sm_.process_event(event);
+#endif
         }
 
         template<typename TState>
@@ -298,7 +322,12 @@ namespace rocos {
         std::unique_lock<std::recursive_mutex> lockState() const { return std::unique_lock<std::recursive_mutex>(mtx_); }
 
     private:
-        sml::sm<StateMachine> sm_; // 状态机实例
+#ifdef ROCOS_ENABLE_TRACE
+        trace::StateLogger changes_;
+        sml::sm<StateMachine, sml::logger<trace::StateLogger>> sm_;
+#else
+        sml::sm<StateMachine> sm_;
+#endif
         mutable std::recursive_mutex command_mtx_; // 工具事务与外部状态切换命令的门闩
         mutable std::recursive_mutex mtx_; // 保护状态机的并发访问（允许同线程重入）
     };
@@ -311,14 +340,14 @@ namespace rocos {
         if (!IsDisabled()) {
             log_ptr_->error("Enable requires all drives disabled.");
             hardware->RequestSafetyStop();
-            impl_->process_event(EventErrorOccurred{});
+            impl_->process_event(EventErrorOccurred{Result::JointStateError});
             return;
         }
         const auto prepared=prepareDisabledCsp();
         if (prepared!=Result::NoError) {
             Logger::logCode(LogLevel::Error,"Robot",static_cast<int>(prepared),"Enable rejected: disabled CSP preparation failed: {}.",static_cast<int>(prepared));
             hardware->RequestSafetyStop();
-            impl_->process_event(EventErrorOccurred{});
+            impl_->process_event(EventErrorOccurred{prepared});
             return;
         }
         try { setEnabled(); }
@@ -339,7 +368,7 @@ namespace rocos {
             if (const auto* drives = dynamic_cast<const Hardware*>(hardware.get())) {
                 drives->LogDriveStatus();
             }
-            impl_->process_event(EventErrorOccurred{});
+            impl_->process_event(EventErrorOccurred{Result::JointStateError});
         }
     }
 
@@ -354,7 +383,7 @@ namespace rocos {
             impl_->process_event(EventDisabled{});
         } else {
             log_ptr_->error("Robot disable was not confirmed; transitioning to ERROR_STATE.");
-            impl_->process_event(EventErrorOccurred{});
+            impl_->process_event(EventErrorOccurred{Result::JointStateError});
         }
     }
 
@@ -370,7 +399,7 @@ namespace rocos {
 
             Logger::logCode(LogLevel::Error, "Robot", static_cast<int>(rc), "Motion start failed: result={}, state={}, enabled={}; returning to STOPPED.",
                             static_cast<int>(rc), GetStateString(), IsEnabled());
-            impl_->process_event(EventStartFailedReq{});
+            impl_->process_event(EventStartFailedReq{rc});
 
 
             return;
@@ -398,7 +427,7 @@ namespace rocos {
         } else {
             Logger::logCode(LogLevel::Error, "Robot", static_cast<int>(rc), "Motion stop request failed: result={}, state={}; transitioning to ERROR_STATE.",
                             static_cast<int>(rc), GetStateString());
-            impl_->process_event(EventErrorOccurred{});
+            impl_->process_event(EventErrorOccurred{rc});
         }
 
     }
@@ -416,7 +445,7 @@ namespace rocos {
             //TODO: 暂停失败  这块我感觉不允许失败 by think
             Logger::logCode(LogLevel::Error, "Robot", static_cast<int>(rc), "Motion pause request failed: result={}, state={}; returning to RUNNING.",
                             static_cast<int>(rc), GetStateString());
-            impl_->process_event(EventPauseFailed{});
+            impl_->process_event(EventPauseFailed{rc});
         }
 
     }
@@ -557,7 +586,7 @@ namespace rocos {
         if (rc!=Result::NoError) {
             hardware->RequestSafetyStop();
             Logger::logCode(LogLevel::Error,"Robot",static_cast<int>(rc),"ResetFault safe CSP recovery failed: {}; remaining in ERROR_STATE.",static_cast<int>(rc));
-            impl_->process_event(EventErrorOccurred{});
+            impl_->process_event(EventErrorOccurred{rc});
             return;
         }
         log_ptr_->info("ResetFault completed; position mode, current pose preloaded, outputs cleared; remaining disabled in IDLE.");
@@ -570,7 +599,7 @@ namespace rocos {
             Result rc = data_ready_callback_();
             if (rc != Result::NoError && rc != Result::PlanFinished) {
                 Logger::logCode(LogLevel::Error, "Robot", static_cast<int>(rc), "Servo motion initialization failed: result={}.", static_cast<int>(rc));
-                impl_->process_event(EventErrorOccurred{});
+                impl_->process_event(EventErrorOccurred{rc});
             }
         }
     }
@@ -596,7 +625,7 @@ namespace rocos {
                      ServoSession::Now()-last_control_progress_ns_.load()>timeout)) {
                     hardware->RequestSafetyStop();
                     if (!control_thread_alive_.load())
-                        impl_->process_event(EventErrorOccurred{});
+                        impl_->process_event(EventErrorOccurred{Result::LostHeartbeat});
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
@@ -626,7 +655,7 @@ namespace rocos {
                 } catch (const std::exception& error) {
                     hardware->RequestSafetyStop();
                     emitLogEvent(LogEventType::CycleFailed, LogModule::Robot, static_cast<int>(Result::LostHeartbeat));
-                    impl_->process_event(EventErrorOccurred{});
+                    impl_->process_event(EventErrorOccurred{Result::LostHeartbeat});
                     break;
                 }
             }
@@ -1051,7 +1080,7 @@ namespace rocos {
                     }
                 }
             }
-            if (failed_after_mode) impl_->process_event(EventErrorOccurred{});
+            if (failed_after_mode) impl_->process_event(EventErrorOccurred{rc});
             if (rc!=Result::NoError) return rc;
             log_ptr_->info("Work mode changed to 'position'; CST to CSP confirmed, hold target synchronized.");
             return Result::NoError;
@@ -1443,7 +1472,7 @@ namespace rocos {
 
       if (static_cast<int>(res) < 0) {
         emitLogEvent(LogEventType::CycleFailed, LogModule::Robot, static_cast<int>(res));
-        impl_->process_event(EventErrorOccurred{});
+        impl_->process_event(EventErrorOccurred{res});
       }
       else if (static_cast<int>(res) > 0) {
         emitLogEvent(LogEventType::CycleFinished, LogModule::Robot, static_cast<int>(res), -1, 0, 0, 0, LogLevel::Info);
@@ -2230,7 +2259,7 @@ namespace rocos {
         rci_closing_ = true;  // 完成停止前保持入口互斥。
         if (rci_session_) {
             const auto result = StopRciControl();
-            if (result != Result::NoError) impl_->process_event(EventErrorOccurred{});
+            if (result != Result::NoError) impl_->process_event(EventErrorOccurred{result});
             return result;
         }
         if (!impl_->process_event(EventRciClose{})) return Result::ConflictTaskRunning;

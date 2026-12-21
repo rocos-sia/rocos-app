@@ -1,4 +1,7 @@
 #include "executor.hpp"
+#ifdef ROCOS_ENABLE_TRACE
+#include "trace/recorder.hpp"
+#endif
 #include "move_servo.hpp"
 
 namespace rocos {
@@ -17,7 +20,7 @@ Executor::Executor(MotionInterface* motion, ControllerInterface* controller,
         {kMotionMeasurement, "Motion"},
         {kControllerMeasurement, "Controller"},
         {kExecutorMeasurement, "Executor Update"},
-        {kExecutorMeasurement, "Cycle Time"}});
+        {kCycleMeasurement, "Cycle Time"}});
 
 }
 
@@ -50,20 +53,50 @@ Result Executor::Update() {
     return Result::ParameterPointerEqualsNullptr;
   }
 
+#ifdef ROCOS_ENABLE_TRACE
+  auto* sample = trace::beginCycle();
+  uint64_t phase = 0;
+  if (sample) {
+    for (auto& joint : sample->joints) {
+      joint.reference = joint.command = std::numeric_limits<double>::quiet_NaN();
+    }
+  }
+#endif
   auto* servo=dynamic_cast<MoveServo*>(motion_);
   auto complete=[&](Result result) {
     if (servo) servo->CompleteCycle(result);
     if (static_cast<int>(result)<0 && servo) hardware_->RequestSafetyStop();
+#ifdef ROCOS_ENABLE_TRACE
+    if (sample) {
+      CycleSampler::sample(hardware_, *sample);
+      trace::endCycle(*sample, static_cast<int>(result));
+    }
+#endif
     return result;
   };
   if (hardware_->SafetyStopRequested()) return complete(Result::LostHeartbeat);
+  // 统计相邻 Update 入口的间隔，包含本周期的执行时间。
   profiler_->MeasureEnd(kCycleMeasurement);
+  profiler_->MeasureStart(kCycleMeasurement);
   profiler_->MeasureStart(kExecutorMeasurement);
 
   // ① Motion → 当前参考位姿
   profiler_->MeasureStart(kMotionMeasurement);
   Reference ref;
+#ifdef ROCOS_ENABLE_TRACE
+  if (sample) phase = trace::nowNs();
+#endif
   res = motion_->GenerateRef(ref);
+#ifdef ROCOS_ENABLE_TRACE
+  if (sample) {
+    sample->plan_ns = trace::nowNs() - phase;
+    const auto* q = std::get_if<JntArray>(&ref);
+    if (q && static_cast<int>(res) >= 0) {
+      for (unsigned i = 0; i < q->rows() && i < std::size(sample->joints); ++i)
+        sample->joints[i].reference = (*q)(i);
+    }
+  }
+#endif
 
   profiler_->MeasureEnd(kMotionMeasurement);
 
@@ -77,7 +110,19 @@ Result Executor::Update() {
   // ② Controller → 参考转关节指令
   profiler_->MeasureStart(kControllerMeasurement);
   JntArray q_cmd;
+#ifdef ROCOS_ENABLE_TRACE
+  if (sample) phase = trace::nowNs();
+#endif
   res = controller_->GenerateCmd(ref, q_cmd);
+#ifdef ROCOS_ENABLE_TRACE
+  if (sample) {
+    sample->controller_ns = trace::nowNs() - phase;
+    if (static_cast<int>(res) >= 0) {
+      for (unsigned i = 0; i < q_cmd.rows() && i < std::size(sample->joints); ++i)
+        sample->joints[i].command = q_cmd(i);
+    }
+  }
+#endif
   profiler_->MeasureEnd(kControllerMeasurement);
 
   if (static_cast<int>(res) < 0) {
@@ -89,7 +134,13 @@ Result Executor::Update() {
 
 
   // ③ 下发硬件
+#ifdef ROCOS_ENABLE_TRACE
+  if (sample) phase = trace::nowNs();
+#endif
   res = controller_->UpdateCmd(q_cmd);
+#ifdef ROCOS_ENABLE_TRACE
+  if (sample) sample->output_ns = trace::nowNs() - phase;
+#endif
 
   if (static_cast<int>(res) < 0) {
     emitLogEvent(LogEventType::CommandFailed, LogModule::Executor, static_cast<int>(res));
@@ -100,7 +151,6 @@ Result Executor::Update() {
 
 
   profiler_->MeasureEnd(kExecutorMeasurement);
-  profiler_->MeasureStart(kCycleMeasurement);
 
   if (sum > 0) {
     return complete(Result::PlanFinished);

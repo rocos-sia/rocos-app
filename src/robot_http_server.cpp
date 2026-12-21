@@ -1,5 +1,8 @@
 
 #include "robot_http_server.hpp"
+#ifdef ROCOS_ENABLE_TRACE
+#include "trace/recorder.hpp"
+#endif
 
 #include <spdlog/spdlog.h>
 #include <arpa/inet.h>
@@ -218,6 +221,10 @@ RobotHttpServer::RobotHttpServer(Robot* robot, LuaScriptEngine* script_engine, i
             }
         });
     }
+    // 允许进程重启，但不能让多个控制器通过 SO_REUSEPORT 分流请求。
+    server_->set_socket_options([](socket_t sock) {
+        httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1);
+    });
     registerRoutes();
 }
 
@@ -246,14 +253,22 @@ void RobotHttpServer::submitTask(std::function<void()> func) {
 // ============================================================================
 
 void RobotHttpServer::run(const std::string& host, int port) {
+    if (!server_->bind_to_port(host, port)) {
+        throw std::runtime_error("Cannot bind control HTTP server to " + host + ":" + std::to_string(port));
+    }
     log_ptr_->info("HTTP Server listening on {}:{}", host, port);
-    server_->listen(host, port);
+    server_->listen_after_bind();
 }
 
 void RobotHttpServer::runAsync(const std::string& host, int port) {
-    thread_.reset(new std::thread([this, host, port]() {
-        this->run(host, port);
-    }));
+    if (thread_ && thread_->joinable()) throw std::logic_error("Control HTTP server already started");
+    if (!server_->bind_to_port(host, port)) {
+        throw std::runtime_error("Cannot bind control HTTP server to " + host + ":" + std::to_string(port));
+    }
+    thread_ = std::make_unique<std::thread>([this] {
+        if (!server_->listen_after_bind()) log_ptr_->error("Control HTTP listener stopped unexpectedly");
+    });
+    server_->wait_until_ready();
 }
 
 void RobotHttpServer::stop() {
@@ -268,6 +283,12 @@ void RobotHttpServer::stop() {
 // ============================================================================
 
 void RobotHttpServer::registerRoutes() {
+#ifdef ROCOS_ENABLE_TRACE
+    server_->set_pre_routing_handler([](const httplib::Request& req, httplib::Response&) {
+        trace::requestStarted(req.method, req.path);
+        return httplib::Server::HandlerResponse::Unhandled;
+    });
+#endif
     if (!web_root_.empty()) {
         if (!server_->set_mount_point("/", web_root_)) {
             log_ptr_->error("Failed to mount web UI directory: {}", web_root_);
@@ -377,14 +398,15 @@ void RobotHttpServer::registerRoutes() {
     server_->Get("/api/control/status", [this](auto& req, auto& res) { handleControlStatus(req, res); });
 
     
-	    // 修改后：去掉 ".*",
-	    server_->set_post_routing_handler([](const httplib::Request&, httplib::Response& res) {
-	    if (res.body.empty() && (res.status == 0 || res.status == 404)) {
-	        res.status = 404;
-        // 按照设计文档，业务错误码使用 4 位编码；这里统一返回通用参数错误码 1001
-        res.set_content(R"({"success":false,"code":1001,"message":"endpoint not found","data":null})", "application/json");
-    }
-});
+    server_->set_post_routing_handler([](const httplib::Request& req, httplib::Response& res) {
+        if (res.body.empty() && (res.status == 0 || res.status == 404)) {
+            res.status = 404;
+            res.set_content(R"({"success":false,"code":1001,"message":"endpoint not found","data":null})", "application/json");
+        }
+#ifdef ROCOS_ENABLE_TRACE
+        trace::requestFinished(req.path, req.body, res.status, res.body);
+#endif
+    });
 }
 
 // ============================================================================

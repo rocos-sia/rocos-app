@@ -7,6 +7,9 @@
 #include <string>
 
 #include "app_config.hpp"
+#ifdef ROCOS_ENABLE_TRACE
+#include "trace/recorder.hpp"
+#endif
 #include "lua_script_engine.hpp"
 #include "robot.hpp"
 #include "robot_http_server.hpp"
@@ -62,6 +65,9 @@ int main(int argc, char* argv[]) {
 
         startup_log->info("Startup configuration loaded: {}", std::filesystem::absolute(FLAGS_config).lexically_normal().string());
 
+#ifdef ROCOS_ENABLE_TRACE
+        trace::Session trace_session;
+#endif
         Robot robot(config.robot);
         if (signal(SIGINT, signalHandler) == SIG_ERR || signal(SIGTERM, signalHandler) == SIG_ERR) {
             startup_log->error("Cannot register process shutdown signal handler.");
@@ -72,8 +78,23 @@ int main(int argc, char* argv[]) {
 
         startup_log->info("Control HTTP service listening on {}:{}; diagnostics listening on {}:{}.",
                           config.http_host, config.http_port, config.diagnostics.host, config.diagnostics.port);
+        // IDLE 下也检查主站，HTTP 请求的时间戳不能证明反馈仍在更新。
+        bool stale = false;
+        const auto max_age_us = uint64_t(robot.hardware->GetDt()) * config.robot.servo.max_missing_cycles;
         while (isRuning) {
-            std::this_thread::sleep_for(std::chrono::seconds(1));
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            const bool lost = robot.hardware->CheckFeedbackFreshness(max_age_us) == Result::LostHeartbeat;
+            if (lost == stale) continue;
+            stale = lost;
+            if (lost) {
+                Logger::logCode(LogLevel::Warn, "Hardware", static_cast<int>(Result::LostHeartbeat),
+                                "Stale master feedback (limit={} us)", max_age_us);
+            } else {
+                startup_log->info("Master feedback resumed");
+            }
+#ifdef ROCOS_ENABLE_TRACE
+            trace::heartbeat(lost);
+#endif
         }
         robot.setDisabled();
         diagnostics.stop();

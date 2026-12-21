@@ -41,6 +41,10 @@ DiagnosticsHttpServer::DiagnosticsHttpServer(LogManager& logs, DiagnosticsConfig
     config_.validate();
     const auto workers = config_.max_sse_clients + config_.max_downloads + 4;
     server_.new_task_queue = [workers] { return new httplib::ThreadPool(workers, workers, 64); };
+    // 允许进程重启，但不能让多个控制器通过 SO_REUSEPORT 分流请求。
+    server_.set_socket_options([](socket_t sock) {
+        httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1);
+    });
     server_.set_write_timeout(2);
     server_.set_read_timeout(2);
     server_.set_keep_alive_max_count(20);

@@ -1,4 +1,8 @@
 #include "lua_script_engine.hpp"
+#ifdef ROCOS_ENABLE_TRACE
+#include "trace/recorder.hpp"
+#include "trace/lua_trace.hpp"
+#endif
 
 #include <sol/sol.hpp>
 
@@ -237,7 +241,7 @@ struct LuaScriptEngine::Impl {
 
         robot_.script_active_ = true;
         try {
-            worker_ = std::thread(&Impl::execute, this);
+            worker_ = startWorker();
         } catch (const std::system_error& exception_) {
             robot_.script_active_ = false;
             std::lock_guard<std::mutex> lock(mutex_);
@@ -374,7 +378,7 @@ struct LuaScriptEngine::Impl {
         if (start_worker_) {
             robot_.script_active_ = true;
             try {
-                worker_ = std::thread(&Impl::execute, this);
+                worker_ = startWorker();
             } catch (const std::system_error& exception_) {
                 robot_.script_active_ = false;
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -478,6 +482,35 @@ private:
         registerBindings();
     }
 
+#ifdef ROCOS_ENABLE_TRACE
+    // Only read numeric motion arguments. Do not run Lua metamethods or
+    // serialize arbitrary tables, source text, script errors or credentials.
+    using TraceJson = nlohmann::json;
+    static TraceJson traceJoints(const sol::table& table) {
+        auto array = TraceJson::array();
+        const auto count = std::min<size_t>(table.size(), 50);
+        for (size_t i = 1; i <= count; ++i) {
+            const auto value = table.raw_get<sol::object>(i);
+            array.push_back(value.is<double>() ? TraceJson(value.as<double>()) : TraceJson(nullptr));
+        }
+        return array;
+    }
+
+    static TraceJson tracePose(const sol::table& table) {
+        auto pose = TraceJson::object();
+        for (auto key : {"x", "y", "z", "qx", "qy", "qz", "qw"}) {
+            const auto value = table.raw_get<sol::object>(key);
+            if (value.is<double>()) pose[key] = value.as<double>();
+        }
+        return pose;
+    }
+
+    int traceLine() const {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return location_.line;
+    }
+#endif
+
     void registerBindings() {
         sol::table robot_table_ = lua_->create_named_table("robot");
 
@@ -487,6 +520,12 @@ private:
                    sol::optional<double> velocity,
                    sol::optional<double> acceleration,
                    sol::optional<double> jerk) {
+#ifdef ROCOS_ENABLE_TRACE
+                trace::LuaCall call("MoveJ", traceLine(), {
+                    {"joints", traceJoints(joints)},
+                    {"velocity", velocity.value_or(1.0)}, {"acceleration", acceleration.value_or(2.0)},
+                    {"jerk", jerk.value_or(10.0)}});
+#endif
                 const int joint_count_ = robot_.getJointNum();
                 if (joint_count_ <= 0 ||
                     joints.size() != static_cast<std::size_t>(joint_count_)) {
@@ -517,6 +556,12 @@ private:
                    sol::optional<double> velocity,
                    sol::optional<double> acceleration,
                    sol::optional<double> jerk) {
+#ifdef ROCOS_ENABLE_TRACE
+                trace::LuaCall call("MoveL", traceLine(), {
+                    {"pose", tracePose(pose)}, {"tool_name", tool_name.value_or("")},
+                    {"velocity", velocity.value_or(1.0)}, {"acceleration", acceleration.value_or(2.0)},
+                    {"jerk", jerk.value_or(10.0)}});
+#endif
                 executeMotion(robot_.MoveL(
                     toFrame(pose),
                     tool_name.value_or(""),
@@ -533,6 +578,12 @@ private:
                    sol::optional<double> velocity,
                    sol::optional<double> acceleration,
                    sol::optional<double> jerk) {
+#ifdef ROCOS_ENABLE_TRACE
+                trace::LuaCall call("MoveCByCenter", traceLine(), {
+                    {"start_pose", tracePose(start_pose)}, {"center_pose", tracePose(center_pose)}, {"theta", theta},
+                    {"velocity", velocity.value_or(1.0)}, {"acceleration", acceleration.value_or(2.0)},
+                    {"jerk", jerk.value_or(10.0)}});
+#endif
                 executeMotion(robot_.MoveC(
                     toFrame(start_pose),
                     toFrame(center_pose),
@@ -550,6 +601,12 @@ private:
                    sol::optional<double> velocity,
                    sol::optional<double> acceleration,
                    sol::optional<double> jerk) {
+#ifdef ROCOS_ENABLE_TRACE
+                trace::LuaCall call("MoveCByPoints", traceLine(), {
+                    {"start_pose", tracePose(start_pose)}, {"via_pose", tracePose(via_pose)}, {"goal_pose", tracePose(goal_pose)},
+                    {"velocity", velocity.value_or(1.0)}, {"acceleration", acceleration.value_or(2.0)},
+                    {"jerk", jerk.value_or(10.0)}});
+#endif
                 executeMotion(robot_.MoveC(
                     toFrame(start_pose),
                     toFrame(via_pose),
@@ -644,6 +701,12 @@ private:
                    sol::optional<double> velocity,
                    sol::optional<double> acceleration,
                    sol::optional<double> jerk) {
+#ifdef ROCOS_ENABLE_TRACE
+                trace::LuaCall call("MoveJ_IK", traceLine(), {
+                    {"pose", tracePose(pose)},
+                    {"velocity", velocity.value_or(1.0)}, {"acceleration", acceleration.value_or(2.0)},
+                    {"jerk", jerk.value_or(10.0)}});
+#endif
                 executeMotion(robot_.MoveJ_IK(
                     toFrame(pose),
                     requirePositive(velocity.value_or(1.0), "velocity"),
@@ -657,6 +720,12 @@ private:
                    sol::optional<double> velocity,
                    sol::optional<double> acceleration,
                    sol::optional<double> jerk) {
+#ifdef ROCOS_ENABLE_TRACE
+                trace::LuaCall call("MoveL_FK", traceLine(), {
+                    {"joints", traceJoints(joints)}, {"tool_name", tool_name.value_or("")},
+                    {"velocity", velocity.value_or(1.0)}, {"acceleration", acceleration.value_or(2.0)},
+                    {"jerk", jerk.value_or(10.0)}});
+#endif
                 const int joint_count_ = robot_.getJointNum();
                 if (joint_count_ <= 0 ||
                     joints.size() != static_cast<std::size_t>(joint_count_)) {
@@ -673,14 +742,23 @@ private:
         // ===== 运动控制（非阻塞，立即返回） =====
         robot_table_.set_function(
             "PauseMotion", [this]() {
+#ifdef ROCOS_ENABLE_TRACE
+                trace::LuaCall call("PauseMotion", traceLine(), TraceJson::object());
+#endif
                 requireSuccess(robot_.PauseMotion(), "PauseMotion");
             });
         robot_table_.set_function(
             "StopMotion", [this]() {
+#ifdef ROCOS_ENABLE_TRACE
+                trace::LuaCall call("StopMotion", traceLine(), TraceJson::object());
+#endif
                 requireSuccess(robot_.StopMotion(), "StopMotion");
             });
         robot_table_.set_function(
             "ResumeMotion", [this]() {
+#ifdef ROCOS_ENABLE_TRACE
+                trace::LuaCall call("ResumeMotion", traceLine(), TraceJson::object());
+#endif
                 requireSuccess(robot_.ResumeMotion(), "ResumeMotion");
             });
 
@@ -851,6 +929,18 @@ private:
         }
     }
 
+    std::thread startWorker() {
+#ifdef ROCOS_ENABLE_TRACE
+        return std::thread([this, id = trace::requestId()] {
+            trace::setRequestId(id);
+            trace::scriptStarted(script_id_);
+            execute();
+        });
+#else
+        return std::thread(&Impl::execute, this);
+#endif
+    }
+
     void execute() {
         lua_State* lua_state_ = lua_->lua_state();
         lua_sethook(lua_state_, &Impl::debugHook,
@@ -895,11 +985,24 @@ private:
                 Logger::logCode(LogLevel::Error, "LuaScriptEngine", static_cast<int>(Result::LuaExecutionError), "Lua script execution failed: {}", error_);
             }
         }
+#ifdef ROCOS_ENABLE_TRACE
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const bool failed = state_ == State::Failed;
+            const bool stopped = state_ == State::Stopped;
+            trace::scriptFinished(failed ? "failed" : stopped ? "stopped" : "completed",
+                                  failed ? static_cast<int>(Result::LuaExecutionError) :
+                                  stopped ? static_cast<int>(Result::LuaStopped) : 0);
+        }
+#endif
         robot_.script_active_ = false;
         control_cv_.notify_all();
     }
 
     void executeMotion(Result result) {
+#ifdef ROCOS_ENABLE_TRACE
+        trace::luaResult(static_cast<int>(result));
+#endif
         if (result != Result::NoError && result != Result::PlanFinished) {
             throw sol::error(
                 "Robot motion submission failed: " + to_string(result));
@@ -921,6 +1024,9 @@ private:
             if (pause_result_ != Result::NoError) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 motion_active_ = false;
+#ifdef ROCOS_ENABLE_TRACE
+                trace::luaResult(static_cast<int>(pause_result_));
+#endif
                 throw sol::error(
                     "Robot motion pause failed: " + to_string(pause_result_));
             }
@@ -929,6 +1035,9 @@ private:
         }
 
         const Result wait_result_ = robot_.WaitMove();
+#ifdef ROCOS_ENABLE_TRACE
+        trace::luaResult(static_cast<int>(wait_result_));
+#endif
 
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -948,6 +1057,9 @@ private:
             should_stop_ = stop_requested_;
         }
         if (should_stop_) {
+#ifdef ROCOS_ENABLE_TRACE
+            trace::luaResult(static_cast<int>(Result::LuaStopped));
+#endif
             throw sol::error(SCRIPT_STOP_MARKER);
         }
     }
@@ -1005,6 +1117,9 @@ private:
     // 将 Robot 控制接口的返回值统一转为 Lua 错误，与运动提交行为保持一致
     static void requireSuccess(Result result, const char* operation) {
         if (result != Result::NoError) {
+#ifdef ROCOS_ENABLE_TRACE
+            trace::luaResult(static_cast<int>(result));
+#endif
             throw sol::error(std::string(operation) + " failed: " +
                              to_string(result));
         }

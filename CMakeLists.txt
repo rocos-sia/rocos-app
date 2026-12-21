@@ -28,7 +28,7 @@ find_package(LibArchive REQUIRED)
 find_package(OpenSSL REQUIRED)
 
 # CMake VERSION 仅接受数字；完整 SemVer 版本单独拼接。
-set(ROCOS_APP_VERSION_PRERELEASE "rc.24")
+set(ROCOS_APP_VERSION_PRERELEASE "rc.25")
 set(ROCOS_APP_VERSION_FULL "${PROJECT_VERSION}")
 if(NOT ROCOS_APP_VERSION_PRERELEASE STREQUAL "")
     string(APPEND ROCOS_APP_VERSION_FULL "-${ROCOS_APP_VERSION_PRERELEASE}")
@@ -213,6 +213,11 @@ target_link_libraries(robot
         sockpp
         )
 target_link_libraries(robot PRIVATE pin_ik pinocchio::pinocchio tinyxml2)
+option(ROCOS_ENABLE_TRACE "Build optional controller test tracing" OFF)
+if(ROCOS_ENABLE_TRACE)
+    target_compile_definitions(robot PRIVATE ROCOS_ENABLE_TRACE=1)
+    target_sources(robot PRIVATE src/trace/recorder.cpp)
+endif()
 add_library(rocos::robot ALIAS robot)
 
 # 独立辨识示例只链接 Hardware 与模型算法，不构造或链接 Robot/Executor。
@@ -250,6 +255,7 @@ add_executable(rocosAppMain
         src/rocosAppMain.cpp
         )
 target_compile_definitions(rocosAppMain PRIVATE
+        $<$<BOOL:${ROCOS_ENABLE_TRACE}>:ROCOS_ENABLE_TRACE=1>
         ROCOS_DEFAULT_CONFIG_FILE="/opt/rocos/config/app.yaml")
 
 ## Specify libraries to link a library or executable target against

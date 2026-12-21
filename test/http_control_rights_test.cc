@@ -35,6 +35,13 @@ namespace {
 using Json = nlohmann::json;
 using Access = rocos::RobotHttpServerTestAccess;
 
+TEST_CASE("Control HTTP startup reports an occupied port synchronously") {
+    rocos::RobotHttpServer first(nullptr);
+    const int port = Access::start(first);
+    rocos::RobotHttpServer second(nullptr);
+    CHECK_THROWS_AS(second.runAsync("127.0.0.1", port), std::runtime_error);
+}
+
 struct ControlFixture {
     rocos::RobotHttpServer server{nullptr, nullptr, 9};
     httplib::Client client{"127.0.0.1", Access::start(server)};
