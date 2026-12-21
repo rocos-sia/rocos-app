@@ -18,7 +18,7 @@
 
 ROCOS-App is the application of robotics, which is designed as the robot controller for ROCOS. 
 
-
+首次接入或跨仓库排障，请从 [ROCOS 控制器软件架构与使用指南](docs/rocos_controller_architecture.md) 开始。文档包含六个核心仓库的调用关系、配置与资源复用、Talon 无头仿真示例及实机检查顺序。
 
 ## 工具管理与六点法标定
 
