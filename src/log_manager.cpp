@@ -190,14 +190,14 @@ void LogManager::releaseRtProducer(RtLogProducer* producer) {
     }
 }
 void LogManager::submit(LogLevel level, std::string module, std::string message, int code, int64_t epoch_us) {
-    // 普通日志入口允许格式化；队列有界，竞争时也直接丢弃。
     if (!running_) return;
     // 重新拷贝边界内的内容，避免短 size 字符串仍携带调用方巨大的 capacity。
     module = std::string(module.data(), std::min<size_t>(module.size(), 128));
     if (message.size() > 8192) message = message.substr(0, 8176) + " [truncated]";
     else message = std::string(message.data(), message.size());
-    std::unique_lock<std::mutex> lock(pending_mutex_, std::try_to_lock);
-    if (!lock || pending_.size() >= 1024) { ++nonrt_dropped_; return; }
+    // 非实时入口只在队列满时丢弃，避免与消费线程交换队列时误报溢出。
+    std::lock_guard<std::mutex> lock(pending_mutex_);
+    if (pending_.size() >= 1024) { ++nonrt_dropped_; return; }
     pending_.push_back({level, std::move(module), std::move(message), code, epoch_us ? epoch_us : logNowMicros()});
 }
 void LogManager::submitEvent(const RtLogEvent& event) {

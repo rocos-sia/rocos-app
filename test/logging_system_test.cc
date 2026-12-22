@@ -4,6 +4,8 @@
 #include "src/logger.hpp"
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <thread>
 #include <cstdlib>
 #include <new>
 #include <unistd.h>
@@ -264,6 +266,27 @@ TEST_CASE("Module logger instances are shared safely across concurrent initializ
     for (size_t i = 0; i < instances.size(); ++i) threads.emplace_back([&, i] { instances[i] = Logger::getInstance("SameModule"); });
     for (auto& thread : threads) thread.join();
     for (const auto& instance : instances) CHECK(instance == instances.front());
+}
+
+TEST_CASE("Concurrent non-RT startup logs below queue capacity do not report overflow") {
+    Temp temp;
+    LogManager logs(temp.config());
+    std::vector<std::thread> writers;
+    std::promise<void> start;
+    auto ready = start.get_future().share();
+    for (int i = 0; i < 4; ++i) {
+        writers.emplace_back([&logs, ready] {
+            ready.wait();
+            for (int n = 0; n < 64; ++n) logs.submit(LogLevel::Warn, "Startup", "ready");
+        });
+    }
+    start.set_value();
+    for (auto& writer : writers) writer.join();
+    REQUIRE(logs.metrics()["nonrt_dropped"] == 0);
+    REQUIRE(until([&] { return logs.metrics()["history_records"] == 256; }));
+    const auto page = logs.query("", 500);
+    CHECK(page["gap"].is_null());
+    CHECK(page["events"].size() == 256);
 }
 
 TEST_CASE("RT overflow becomes an observable producer gap without an SSE id") {
