@@ -299,6 +299,7 @@ Hardware::Hardware(const HardwareConfig& config, int ecat_id, uint32_t cycle_tim
 }
 
 Hardware::~Hardware() {
+    ScopedLogContext log_scope(log_context_);
     sm_thread_running_ = false;
     if (sm_thread_ && sm_thread_->joinable()) {
         sm_thread_->join();
@@ -409,6 +410,7 @@ Result Hardware::PrepareEnabledCspHold(JntArray& hold) {
 }
 
 Result Hardware::prepareCspHold(JntArray& hold, bool simulation, bool from_cst) {
+    ScopedLogContext log_scope(log_context_);
     // Robot 持有控制循环锁；复位路径为全部下使能，CST 交接路径保持使能。
     if (safety_stop_.load() || !GetDt() || ec_ptr_->getBusCurrentState()!=8 || config_.drives.empty())
         return Result::JointStateError;
@@ -886,6 +888,7 @@ void Hardware::SetEnabled() {
 }
 
 void Hardware::LogDriveStatus() const {
+    ScopedLogContext log_scope(log_context_);
     auto log_ptr = Logger::getInstance("Hardware");
     for (size_t i = 0; i < config_.drives.size(); ++i) {
         const auto& drive = config_.drives[i];
@@ -1262,6 +1265,7 @@ bool Hardware::setDriverStates(size_t begin, size_t end, DriveState targetState)
 }
 
 void Hardware::smWorkingThread() {
+    ScopedLogContext log_scope(log_context_);
     while (sm_thread_running_) {
         {
             std::lock_guard<std::mutex> lock(sm_mutex_);

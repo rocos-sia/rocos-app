@@ -11,13 +11,14 @@ struct DiagnosticsConfig {
 };
 class DiagnosticsHttpServer {
 public:
-    explicit DiagnosticsHttpServer(LogManager& logs, DiagnosticsConfig config = {});
+    explicit DiagnosticsHttpServer(LogManager& logs, DiagnosticsConfig config = {},
+                                   std::string journal_path = "/api/events");
     ~DiagnosticsHttpServer();
     // port=0 仅供本地 HTTP 测试使用，返回实际绑定端口。
     int start();
     void stop();
 private:
-    void routes();
+    void routes(const std::string& journal_path);
     LogManager& logs_;
     DiagnosticsConfig config_;
     friend struct DiagnosticsHttpTestAccess;

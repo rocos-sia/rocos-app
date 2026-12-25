@@ -62,7 +62,7 @@ Result Executor::Update() {
     }
   }
 #endif
-  auto* servo=dynamic_cast<MoveServo*>(motion_);
+  auto* servo=dynamic_cast<ServoMotionInterface*>(motion_);
   auto complete=[&](Result result) {
     if (servo) servo->CompleteCycle(result);
     if (static_cast<int>(result)<0 && servo) hardware_->RequestSafetyStop();

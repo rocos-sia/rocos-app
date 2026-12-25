@@ -19,6 +19,8 @@
 
 #include "feedback_validation.hpp"
 #include "robot.hpp"
+#include "tool_calibration.hpp"
+#include "streaming/streaming_servo.hpp"
 #ifdef ROCOS_ENABLE_TRACE
 #include "trace/recorder.hpp"
 #endif
@@ -489,7 +491,8 @@ namespace rocos {
           if (auto* servo = dynamic_cast<MoveServo*>(motion.get())) {
               last_servo_status_ = servo->GetStatus();
               servo->Abort();
-          } else motion->Stop();
+          } else if (auto* stream = dynamic_cast<ServoMotionInterface*>(motion.get())) stream->Abort();
+          else motion->Stop();
         }
       }
     }
@@ -503,6 +506,7 @@ namespace rocos {
     }
 
     void Robot::on_fsm_stopped() {
+      const bool was_rci_enabled = rci_enabled_.load();
       servo_watchdog_armed_.store(false);
       FinishRciControl();
       if (!impl_->is(sml::state<class RCI>))
@@ -511,7 +515,7 @@ namespace rocos {
       {
         std::lock_guard<std::mutex> lock(mtx_);
         // CSP 已使能时保持 Target Position；下使能或力矩模式使用反馈位置。
-        const bool hold_command = IsEnabled() && hardware->GetOutputSnapshot().mode == 8;
+        const bool hold_command = (was_rci_enabled || IsEnabled()) && hardware->GetOutputSnapshot().mode == 8;
         auto hold = hold_command ? hardware->GetCmdPosition() : hardware->GetPosition();
         if (hold.rows() != static_cast<unsigned int>(model->GetJointNum()) ||
             !hold.data.allFinite()) {
@@ -614,6 +618,7 @@ namespace rocos {
         control_thread_alive_.store(true);
         last_control_progress_ns_.store(ServoSession::Now());
         watchdog_thread_=std::thread([this] {
+            ScopedLogContext log_scope(log_context_);
             pthread_setname_np(pthread_self(), "rocos_watchdog");
             const auto scheduling = ConfigureRealtimeThread(21);
             if (scheduling.ready()) log_ptr_->info("Watchdog scheduling: {}", scheduling.description());
@@ -631,6 +636,7 @@ namespace rocos {
             }
         });
         control_thread_ = std::thread([this]() {
+        ScopedLogContext log_scope(log_context_);
             pthread_setname_np(pthread_self(), "rocos_control");
             const auto scheduling = ConfigureRealtimeThread(20);
             if (scheduling.ready()) log_ptr_->info("Control scheduling: {}", scheduling.description());
@@ -785,6 +791,7 @@ namespace rocos {
 
     Robot::Robot(const Config &config) : frames_(config.frames, config.tool_library, config.id), log_ptr_(Logger::getInstance("Robot")), impl_(std::make_unique<Impl>(*this)) {
         servo_settings_ = config.servo;
+        streaming_config_ = config.streaming;
         executor = std::make_unique<Executor>();
 
         joint_binding_path_ = config.joint_binding;
@@ -840,6 +847,7 @@ namespace rocos {
     }
 
     Robot::~Robot() {
+        ScopedLogContext log_scope(log_context_);
         if (control_thread_.joinable() &&
             !impl_->is(sml::state<class IDLE>) &&
             !impl_->is(sml::state<class ERROR_STATE>)) {
@@ -970,6 +978,10 @@ namespace rocos {
         log_ptr_->info("Disable command received.");
         auto command_lock = LockToolState();
         auto state_lock = impl_->lockState();
+        if (stream_session_) {
+            disable_after_stop_ = true;
+            return StopMotion();
+        }
         if (rci_session_) {
             disable_after_stop_ = true;
             return DisableRci();
@@ -1754,6 +1766,22 @@ namespace rocos {
         if (!CanChangeToolState()) return Result::CallingConflictError;
         return change();
     }
+    std::optional<ToolPackage> Robot::GetToolPackage(const std::string& name) const {
+        const auto state = frames_.snapshot();
+        const auto found = state->packages.find(name);
+        if (found == state->packages.end()) return std::nullopt;
+        return found->second;
+    }
+
+    Result Robot::SaveToolCalibration(const std::string& name,
+                                     const ToolCalibrationSolution& solution,
+                                     const std::string& digest, uint64_t revision,
+                                     uint64_t& saved_revision) {
+        auto command_lock = LockToolState();
+        if (!CanChangeToolState()) return Result::ConflictTaskRunning;
+        return frames_.saveCalibration(name, solution, digest, revision, saved_revision);
+    }
+
     Result Robot::CaptureCalibrationPose(Frame& flange, std::vector<double>& joints, double& timestamp) const {
         // 采集耗时短，持命令门闩及 FSM → Robot 锁；状态检查和采集为同一操作。
         auto command_lock = LockToolState();
@@ -2172,6 +2200,8 @@ namespace rocos {
     Result Robot::SetServoMode(const std::string& mode_str) {
         auto command_lock = LockToolState();
         if (IsRciEnabled()) return Result::ConflictTaskRunning;
+        auto state_lock = impl_->lockState();
+        if (stream_session_) return Result::ConflictTaskRunning;
         MotionMode new_mode;
         if (mode_str == "joint") {
             new_mode = MotionMode::kJointPosition;
@@ -2267,6 +2297,11 @@ namespace rocos {
     }
 
     void Robot::FinishRciControl() {
+        if (stream_session_) {
+            stream_session_->stop(stream::Reason::Stop);
+            stream_session_->closed = true;
+            stream_session_.reset();
+        }
         if (rci_session_) rci_session_->valid = false;
         rci_session_.reset();
         rci_closing_ = false;
@@ -2293,6 +2328,70 @@ namespace rocos {
         auto command_lock = LockToolState();
         if (IsRciEnabled()) return Result::ConflictTaskRunning;
         return StartServo(port, std::move(session));
+    }
+
+    Result Robot::StartStreamingServo(uint64_t id, int64_t lease, std::shared_ptr<stream::Session>& out,
+                                      std::shared_ptr<stream::CommitGate> gate) {
+        auto command_lock = LockToolState();
+        auto state_lock = impl_->lockState();
+        if (!streaming_config_.enabled || !simulated_master_ || work_mode_ != "position")
+            return Result::FunctionNotSupported;
+        if (!IsEnabled()) return Result::NotEnabled;
+        if (!id || lease <= stream::Now()) return Result::IllegalParameter;
+        if (!impl_->is(sml::state<class STOPPED>) || script_active_ || rci_enabled_ || stream_session_)
+            return Result::ConflictTaskRunning;
+
+        auto limits = stream::ReadLimits(*hardware, *model, streaming_config_);
+        if (!limits.valid()) return Result::IllegalParameter;
+        const auto* hw = dynamic_cast<const Hardware*>(hardware.get());
+        const auto ids = joint_binding_->GetModelIndexToDriveIds();
+        const auto output = hardware->GetOutputSnapshot();
+        const auto pdo = hardware->GetCmdPosition();
+        if (!hw || ids.size() != limits.dof || output.position.rows() != limits.dof || pdo.rows() != limits.dof)
+            return Result::JointStateError;
+        for (unsigned i = 0; i < limits.dof; ++i) {
+            const auto* drive = hw->findDriveById(ids[i]);
+            if (!drive) return Result::JointStateError;
+            const auto& tr = drive->transform;
+            const auto scale = std::abs(tr.pos_per_unit * tr.ratio);
+            if (!(scale > 0 && std::abs(output.position(i) - pdo(i)) * scale <= 1.000001))
+                return Result::JointStateError;
+            limits.lo[i] = std::max(limits.lo[i], drive->limit.lower);
+            limits.hi[i] = std::min(limits.hi[i], drive->limit.upper);
+            limits.v[i] = std::min(limits.v[i], drive->limit.vel * streaming_config_.velocity_scale);
+        }
+        if (!limits.valid()) return Result::IllegalParameter;
+        auto next = std::make_shared<stream::Session>(id, streaming_config_, limits, stream::Now(), std::move(gate));
+        next->lease = lease;
+        if (std::getenv("ROCOS_STREAM_TRACE_DIR")) next->log = std::make_unique<stream::CycleLog>();
+        auto servo = std::make_unique<stream::StreamingServo>(*hardware, *model, next);
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            auto rc = servo->Reset();
+            if (rc != Result::NoError) return rc;
+        }
+        // The FSM invokes the callback synchronously under the state lock.
+        data_ready_callback_ = [&]() {
+            std::lock_guard<std::mutex> lock(mtx_);
+            stream_session_ = next;
+            motion = std::move(servo);
+            executor->SwitchMotion(motion.get());
+            last_control_progress_ns_.store(ServoSession::Now());
+            servo_watchdog_armed_.store(true);
+            return Result::NoError;
+        };
+        bool started = impl_->process_event(EventServoReq{});
+        data_ready_callback_ = nullptr;
+        if (!started || !stream_session_) return Result::ConflictTaskRunning;
+        out = std::move(next);
+        return Result::NoError;
+    }
+
+    Result Robot::StopStreamingServo(uint64_t id) {
+        auto command_lock = LockToolState();
+        auto state_lock = impl_->lockState();
+        if (!stream_session_ || stream_session_->id != id) return Result::ServoNotInitialized;
+        return StopMotion();
     }
 
     Result Robot::StartServo(uint16_t port, std::shared_ptr<ServoSession> session) {

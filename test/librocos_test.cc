@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 #include <httplib.h>
 #include <librocos/robot.h>
+#include <librocos/streaming.h>
 #include <poll.h>
 #include <spawn.h>
 #include <sys/socket.h>
@@ -951,4 +952,99 @@ TEST_CASE("librocos follows server cycles despite a different nominal local peri
     for (size_t i = 1; i < cycles.size(); ++i) CHECK(cycles[i] > cycles[i-1]);
     CHECK(peer.commands == 12);
     CHECK(peer.stops == 1);
+}
+
+TEST_CASE("librocos strict cycle mode requires consecutive feedback cycles") {
+    Peer peer;
+    peer.rci_enabled = true;
+    peer.cycle_period_us = 10000;
+    auto options = peer.options;
+    options.control_period = std::chrono::milliseconds(15);
+    options.require_consecutive_cycles = true;
+    librocos::Robot robot("127.0.0.1", options);
+    int callbacks = 0;
+
+    SUBCASE("consecutive cycles including final command complete") {
+        robot.control([&](const auto& state, auto) {
+            CHECK(state.applied_message_id == static_cast<uint64_t>(callbacks));
+            return ++callbacks == 4 ? librocos::MotionFinished(hold(state)) : hold(state);
+        });
+        CHECK(peer.commands == 4);
+    }
+    SUBCASE("missing cycle stops before generating another target") {
+        try {
+            robot.control([&](const auto& state, auto) {
+                ++callbacks;
+                peer.skip_cycle = static_cast<int>(state.cycle + 1);
+                return hold(state);
+            });
+            FAIL("Expected the skipped cycle to stop control");
+        } catch (const librocos::ControlException& error) {
+            CHECK(std::string(error.what()).find("Missed App control cycle") != std::string::npos);
+        }
+        CHECK(callbacks == 1);
+        CHECK(peer.commands == 1);
+    }
+    SUBCASE("a repeated application sequence resumes without stopping control") {
+        const std::array<uint64_t, 4> expected{0, 1, 1, 3};
+        robot.control([&](const auto& state, auto) {
+            REQUIRE(callbacks < static_cast<int>(expected.size()));
+            CHECK(state.applied_message_id == expected[callbacks]);
+            peer.stale_ack = ++callbacks == 2;
+            return callbacks == 4 ? librocos::MotionFinished(hold(state)) : hold(state);
+        });
+        CHECK(callbacks == 4);
+        CHECK(peer.commands == 4);
+    }
+    CHECK(peer.stops == 1);
+    CHECK_FALSE(robot.rciStatus().control_active);
+}
+
+TEST_CASE("Streaming stop is issued before waiting for an in-flight heartbeat") {
+    using namespace std::chrono_literals;
+    using Json = nlohmann::json;
+    std::promise<void> heartbeat_started, stop_received;
+    auto start_signal = heartbeat_started.get_future();
+    auto stop_signal = stop_received.get_future();
+    std::atomic<bool> stopped_before_reply{false};
+    httplib::Server server;
+    auto reply = [](httplib::Response& res, Json data) {
+        res.set_content(Json{{"success", true}, {"data", std::move(data)}}.dump(), "application/json");
+    };
+    server.Post("/api/control/acquire", [&](const auto&, auto& res) {
+        reply(res, {{"token", "offline-test"}});
+    });
+    server.Post("/api/robot/streaming/start", [&](const httplib::Request& req, auto& res) {
+        // The test never transmits a target. Use the caller's own ephemeral UDP port.
+        reply(res, {{"instance", 41}, {"session", 42}, {"key", {43, 44}},
+                    {"port", Json::parse(req.body).at("port")}});
+    });
+    server.Post("/api/control/heartbeat", [&](const auto&, auto& res) {
+        heartbeat_started.set_value();
+        stopped_before_reply = stop_signal.wait_for(750ms) == std::future_status::ready;
+        reply(res, Json::object());
+    });
+    server.Post("/api/robot/streaming/stop", [&](const auto&, auto& res) {
+        stop_received.set_value();
+        reply(res, Json::object());
+    });
+    server.Post("/api/control/release", [&](const auto&, auto& res) { reply(res, Json::object()); });
+    const int port = server.bind_to_any_port("127.0.0.1");
+    REQUIRE(port > 0);
+    struct Listener {
+        httplib::Server& server;
+        std::thread thread;
+        ~Listener() {
+            server.stop();
+            thread.join();
+        }
+    } listener{server, std::thread([&] { server.listen_after_bind(); })};
+    server.wait_until_ready();
+    {
+        librocos::StreamingClient client({port, ""});
+        REQUIRE(client.start() == 42);
+        REQUIRE(start_signal.wait_for(2s) == std::future_status::ready);
+        client.stop();
+    }
+    CHECK(stopped_before_reply.load());
 }

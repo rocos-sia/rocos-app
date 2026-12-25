@@ -1,5 +1,6 @@
 
 #include "robot_http_server.hpp"
+#include "streaming/transport.hpp"
 #ifdef ROCOS_ENABLE_TRACE
 #include "trace/recorder.hpp"
 #endif
@@ -183,6 +184,8 @@ RobotHttpServer::RobotHttpServer(Robot* robot, LuaScriptEngine* script_engine, i
         throw std::invalid_argument("control_ttl_seconds must be positive");
     }
 
+    if (robot && robot->StreamingConfig().enabled)
+        streaming_ = std::make_unique<stream::Channel>(*robot, control_ttl_seconds_);
     frame_registry_ = robot ? &robot->frames_ : nullptr;
     if (robot) motion_preview_ = [robot](const auto& request, auto& result) { return robot->PreviewMotion(request, result); };
     if (robot) state_snapshot_ = [robot] { return robot->GetRobotStateSnapshot(); };
@@ -253,6 +256,7 @@ void RobotHttpServer::submitTask(std::function<void()> func) {
 // ============================================================================
 
 void RobotHttpServer::run(const std::string& host, int port) {
+    if (streaming_ && host != "127.0.0.1") throw std::invalid_argument("streaming requires loopback");
     if (!server_->bind_to_port(host, port)) {
         throw std::runtime_error("Cannot bind control HTTP server to " + host + ":" + std::to_string(port));
     }
@@ -261,6 +265,7 @@ void RobotHttpServer::run(const std::string& host, int port) {
 }
 
 void RobotHttpServer::runAsync(const std::string& host, int port) {
+    if (streaming_ && host != "127.0.0.1") throw std::invalid_argument("streaming requires loopback");
     if (thread_ && thread_->joinable()) throw std::logic_error("Control HTTP server already started");
     if (!server_->bind_to_port(host, port)) {
         throw std::runtime_error("Cannot bind control HTTP server to " + host + ":" + std::to_string(port));
@@ -283,6 +288,37 @@ void RobotHttpServer::stop() {
 // ============================================================================
 
 void RobotHttpServer::registerRoutes() {
+    if (streaming_) {
+        server_->Get("/api/robot/streaming/status", [this](const auto&, auto& res) {
+            sendJson(res, true, 0, "ok", streaming_->status());
+        });
+        server_->Post(R"(/api/robot/streaming/(start|stop|subscribe))",
+          [this](const httplib::Request& req, httplib::Response& res) {
+            try {
+                const std::string action = req.matches[1];
+                const auto body = nlohmann::json::parse(req.body);
+                if (action == "subscribe") {
+                    sendJson(res, true, 0, "ok", streaming_->subscribe(body.at("port").get<int>()));
+                    return;
+                }
+                std::lock_guard<std::mutex> lock(control_mutex_);
+                if (checkAndRenewToken_locked(req, false) != AuthResult::OK) {
+                    sendJson(res, false, 3007, "Control right required");
+                    return;
+                }
+                if (action == "start")
+                    sendJson(res, true, 0, "ok", streaming_->start(body.at("port").get<int>(), body.value("request_id", "")));
+                else {
+                    streaming_->stop(body.at("session").get<uint64_t>());
+                    sendJson(res, true, 0, "stop requested");
+                }
+            } catch (const nlohmann::json::exception&) {
+                sendJson(res, false, 1001, "invalid streaming request");
+            } catch (const std::invalid_argument& e) {
+                sendJson(res, false, 1001, e.what());
+            }
+        });
+    }
 #ifdef ROCOS_ENABLE_TRACE
     server_->set_pre_routing_handler([](const httplib::Request& req, httplib::Response&) {
         trace::requestStarted(req.method, req.path);
@@ -564,6 +600,7 @@ RobotHttpServer::AuthResult RobotHttpServer::checkAndRenewToken_locked(const htt
     }
 
     last_seen_at_ = now;
+    if (streaming_) streaming_->renew();
     if (servo_session_) servo_session_->expires_ns.store(ServoSession::Now()+int64_t(control_ttl_seconds_)*1000000000LL);
     return AuthResult::OK;
 }
@@ -605,6 +642,7 @@ bool RobotHttpServer::ensureControl(const httplib::Request& req, httplib::Respon
 }
 
 void RobotHttpServer::clearControl_locked(const char* reason) {
+    if (streaming_) streaming_->renew(true);
     if (servo_session_) servo_session_->valid.store(false);
     if (!current_token_.empty()) {
         log_ptr_->info("Control released (owner={}@{}:{}, reason={})",

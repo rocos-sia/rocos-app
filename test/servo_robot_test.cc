@@ -61,6 +61,7 @@ struct OfflineMaster {
     rocos::SharedMemoryConfig master{id};
     std::atomic<bool> running{true};
     std::atomic<bool> follow_targets{false};
+    std::atomic<int> repeat_timestamps{0};
     std::atomic<bool> unsafe_enable{false};
     std::atomic<int> forced_mode_display{-1};
     std::atomic<int> csp_ack_delay_cycles{0};
@@ -171,6 +172,10 @@ struct OfflineMaster {
         });
     }
     void busTimestamp() {
+        if (repeat_timestamps.load() > 0) {
+            --repeat_timestamps;
+            return;
+        }
         rocos::atomicStore(master.ecatBus->timestamp, static_cast<long>(std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count()));
     }
@@ -1207,4 +1212,77 @@ TEST_CASE("Disabled CSP preparation rejects motion beyond stationary quantizatio
     CHECK(robot.GetStateString()=="ERROR_STATE");
     CHECK_FALSE(robot.IsEnabled());
     CHECK(robot.hardware->SafetyStopRequested());
+}
+
+#include "src/streaming/streaming_session.hpp"
+
+TEST_CASE("Streaming CSP transitions, conflict exclusion, invalidated handles and disable") {
+    using namespace rocos::stream;
+    OfflineMaster offline;
+    auto cfg = offline.config();
+    cfg.simulated_master = true;
+    cfg.streaming.enabled = true;
+    cfg.streaming.start_error = .012;
+    cfg.streaming.start_velocity = .1;
+    cfg.streaming.following.fill(.03);
+    cfg.streaming.command_timeout_ms = 90;
+    cfg.streaming.first_command_timeout_ms = 150;
+    rocos::Robot robot(cfg);
+    offline.follow_targets = true;
+    auto wait = [&](const std::string& expected) {
+        auto deadline = Now() + 2000000000;
+        while (Now() < deadline) {
+            if (robot.GetStateString() == expected) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    std::shared_ptr<Session> session, other;
+    auto start = [&](uint64_t id) {return robot.StartStreamingServo(id, Now()+2000000000, session);};
+    REQUIRE(start(1) == Result::NotEnabled);
+    REQUIRE(robot.SetEnabled() == Result::NoError);
+    REQUIRE(robot.EnableRci() == Result::NoError);
+    CHECK(start(1) == Result::ConflictTaskRunning);
+    REQUIRE(robot.DisableRci() == Result::NoError);
+    REQUIRE(wait("STOPPED"));
+    REQUIRE(start(1) == Result::NoError);
+    CHECK(robot.GetStateString() == "SERVOING");
+    CHECK(robot.SetServoMode("cartesian") == Result::ConflictTaskRunning);
+    CHECK(robot.EnableRci() == Result::ConflictTaskRunning);
+    CHECK(robot.StartStreamingServo(2, Now()+2000000000, other) == Result::ConflictTaskRunning);
+    REQUIRE(wait("STOPPED"));
+    CHECK(session->latest().reason == Reason::FirstTimeout);
+    auto old = session;
+    REQUIRE(start(2) == Result::NoError);
+    Target t;
+    t.dof = 2;
+    t.seq = 1;
+    t.sampled = Now();
+    t.q[1] = .005;
+    CHECK_FALSE(old->Submit(t));
+    CHECK(robot.StopStreamingServo(1) == Result::ServoNotInitialized);
+    REQUIRE(session->Submit(t));
+    std::this_thread::sleep_for(std::chrono::milliseconds(45));
+    REQUIRE(std::abs(session->latest().ref.v[1]) > .001);
+    offline.repeat_timestamps = 4;
+    REQUIRE(wait("STOPPED"));
+    CHECK(offline.repeat_timestamps.load() == 0);
+    CHECK(session->latest().applied == 1);
+    CHECK(session->latest().reason == Reason::Expired);
+    CHECK_FALSE(session->Submit(t));
+    for (unsigned i=3; i<103; ++i) {
+        CAPTURE(i);
+        REQUIRE(start(i) == Result::NoError);
+        REQUIRE(robot.StopMotion() == Result::NoError);
+        REQUIRE(wait("STOPPED"));
+        REQUIRE(session->closed.load());
+    }
+    REQUIRE(start(103) == Result::NoError);
+    t.sampled = Now();
+    REQUIRE(session->Submit(t));
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    REQUIRE(robot.SetDisabled() == Result::NoError);
+    REQUIRE(wait("IDLE"));
+    CHECK_FALSE(robot.IsEnabled());
+    CHECK(session->closed.load());
 }

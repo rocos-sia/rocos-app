@@ -1,4 +1,5 @@
 #include "diagnostics_http_server.hpp"
+#include "log_journal.hpp"
 #include <charconv>
 #include <unistd.h>
 
@@ -35,22 +36,18 @@ void DiagnosticsConfig::validate() const {
         max_downloads < 1 || max_downloads > 16)
         throw std::invalid_argument("Invalid diagnostics configuration");
 }
-DiagnosticsHttpServer::DiagnosticsHttpServer(LogManager& logs, DiagnosticsConfig config)
+DiagnosticsHttpServer::DiagnosticsHttpServer(LogManager& logs, DiagnosticsConfig config, std::string journal_path)
     : logs_(logs), config_(std::move(config)), sse_count_(std::make_shared<std::atomic<size_t>>(0)),
       download_count_(std::make_shared<std::atomic<size_t>>(0)) {
     config_.validate();
     const auto workers = config_.max_sse_clients + config_.max_downloads + 4;
     server_.new_task_queue = [workers] { return new httplib::ThreadPool(workers, workers, 64); };
-    // 允许进程重启，但不能让多个控制器通过 SO_REUSEPORT 分流请求。
-    server_.set_socket_options([](socket_t sock) {
-        httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1);
-    });
     server_.set_write_timeout(2);
     server_.set_read_timeout(2);
     server_.set_keep_alive_max_count(20);
     server_.set_default_headers({{"Access-Control-Allow-Origin", "*"},
         {"Access-Control-Expose-Headers", "Content-Disposition, X-Rocos-Log-Snapshot-Time, X-Rocos-SSE-Limit, Retry-After"}});
-    routes();
+    routes(journal_path);
 }
 DiagnosticsHttpServer::~DiagnosticsHttpServer() { stop(); }
 int DiagnosticsHttpServer::start() {
@@ -74,15 +71,20 @@ void DiagnosticsHttpServer::stop() {
     server_.stop();
     if (thread_.joinable()) thread_.join();
 }
-void DiagnosticsHttpServer::routes() {
-    for (const auto* path : {"/api/logs", "/api/logs/stream", "/api/logs/file/latest"}) {
+void DiagnosticsHttpServer::routes(const std::string& journal_path) {
+    std::vector<std::string> paths{"/api/logs", "/api/logs/stream", "/api/logs/file/latest"};
+    if (logs_.detailedEvents()) { paths.push_back(journal_path); paths.push_back(journal_path + "/stream"); }
+    for (const auto& path : paths) {
         server_.Options(path, [](const httplib::Request&, httplib::Response& response) {
             response.status = 204;
             response.set_header("Access-Control-Allow-Methods", "GET, OPTIONS");
             response.set_header("Access-Control-Allow-Headers", "Last-Event-ID");
         });
     }
-    server_.Get("/api/logs", [this](const httplib::Request& request, httplib::Response& response) {
+    for (const bool detailed : {false, true}) {
+    if (detailed && !logs_.detailedEvents()) continue;
+    const std::string base = detailed ? journal_path : "/api/logs";
+    server_.Get(base, [this, detailed](const httplib::Request& request, httplib::Response& response) {
         if (stopping_) { error(response, 503, "Diagnostics service is stopping"); return; }
         try {
             size_t limit = 100;
@@ -91,20 +93,20 @@ void DiagnosticsHttpServer::routes() {
                 auto parsed = std::from_chars(text.data(), text.data() + text.size(), limit);
                 if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) throw std::invalid_argument("Invalid limit");
             }
-            auto data = logs_.query(request.get_param_value("after"), limit);
+            auto data = detailed ? logs_.detailedEvents()->query(request.get_param_value("after"), limit) : logs_.query(request.get_param_value("after"), limit);
             response.set_content(LogJson{{"success", true}, {"code", 0}, {"message", "ok"}, {"data", data}}.dump(), "application/json");
         } catch (const std::invalid_argument& e) { error(response, 400, e.what()); }
     });
-    server_.Get("/api/logs/stream", [this](const httplib::Request& request, httplib::Response& response) {
+    server_.Get(base + "/stream", [this, detailed](const httplib::Request& request, httplib::Response& response) {
         response.set_header("X-Rocos-SSE-Limit", std::to_string(config_.max_sse_clients));
         if (stopping_) { error(response, 503, "Diagnostics service is stopping"); return; }
         try {
             auto cursor = after(request);
             // 在发送响应头以前校验并原子预占配额。
-            if (!cursor.empty()) logs_.query(cursor, 1);
+            if (!cursor.empty()) { if (detailed) logs_.detailedEvents()->query(cursor, 1); else logs_.query(cursor, 1); }
             auto lease = reserve(sse_count_, config_.max_sse_clients);
             if (!lease) { error(response, 429, "SSE connection limit reached"); return; }
-            auto subscription = logs_.subscribe(cursor);
+            auto subscription = detailed ? logs_.detailedEvents()->subscribe(cursor) : logs_.subscribe(cursor);
             {
                 std::lock_guard<std::mutex> lock(subscriptions_mutex_);
                 if (stopping_) { subscription->close(); error(response, 503, "Diagnostics service is stopping"); return; }
@@ -131,6 +133,7 @@ void DiagnosticsHttpServer::routes() {
                 }, [subscription, lease](bool) { subscription->close(); });
         } catch (const std::invalid_argument& e) { error(response, 400, e.what()); }
     });
+    }
     server_.Get("/api/logs/file/latest", [this](const httplib::Request&, httplib::Response& response) {
         if (stopping_) { error(response, 503, "Diagnostics service is stopping"); return; }
         auto lease = reserve(download_count_, config_.max_downloads);

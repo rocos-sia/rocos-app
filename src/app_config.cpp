@@ -136,12 +136,12 @@ void robotKeys(const Node& node, const std::string& where, bool manifest) {
     if (manifest)
         keys(node,
              {"schema_version", "name", "package_version", "urdf", "base_link", "tip_link", "ecat_id",
-              "hardware_config", "master_type", "master_config", "servo", "impedance_config"},
+              "hardware_config", "master_type", "master_config", "servo", "streaming", "impedance_config"},
              where);
     else
         keys(node,
              {"urdf", "base_link", "tip_link", "ecat_id", "hardware_config", "master_type", "master_config", "hardware",
-              "master", "servo", "impedance_config"},
+              "master", "servo", "streaming", "impedance_config"},
              where);
 }
 void robotPaths(Node node, const std::string& file) {
@@ -666,6 +666,49 @@ diagnostics: {host: 0.0.0.0, port: 8082, max_sse_clients: 4, max_downloads: 1}
                     }
                 require(found, "joint_zero references unknown hardware joint: " + joint.first.as<std::string>());
             }
+        if (const auto node = robot["streaming"]) {
+            const std::string at = robot_file + ": streaming";
+            keys(node, {"enabled", "bind_address", "first_command_timeout_ms", "command_timeout_ms", "state_hz",
+                        "max_readers", "command_port", "velocity_scale", "acceleration_scale",
+                        "jerk_scale", "start_error", "start_velocity", "following_error"}, at);
+            auto& s = config.robot.streaming;
+            s.enabled = node["enabled"].as<bool>();
+            if (node["bind_address"]) choice(node, "bind_address", {"127.0.0.1"}, at);
+            require(!s.enabled || master_type == "mujoco", at + " requires MuJoCo");
+            auto read = [&](const char* key, int& value, int lo, int hi) {
+                if (node[key]) value = integer(node, key, lo, hi, at);
+            };
+            read("first_command_timeout_ms", s.first_command_timeout_ms, 50, 10000);
+            read("command_timeout_ms", s.command_timeout_ms, 10, 1000);
+            read("state_hz", s.state_hz, 1, 1000);
+            read("max_readers", s.max_readers, 2, 16);
+            read("command_port", s.command_port, 0, 65535);
+            require(!s.command_port || s.command_port >= 1024, at + " invalid port");
+            if (s.enabled)
+                require(int64_t(s.state_hz) * master["cycle"].as<int>() <= 1000000,
+                        at + " publication faster than master");
+            auto scale = [&](const char* key, double& value) {
+                if (node[key]) value = number(node, key, at);
+                require(value > 0 && value <= 1, at + "." + key + " out of range");
+            };
+            scale("velocity_scale", s.velocity_scale);
+            scale("acceleration_scale", s.acceleration_scale);
+            scale("jerk_scale", s.jerk_scale);
+            if (s.enabled) {
+                s.start_error = number(node, "start_error", at);
+                s.start_velocity = number(node, "start_velocity", at);
+                auto errors = node["following_error"];
+                size_t count = 0;
+                for (auto entry : hw) if (entry["type"].as<std::string>() == "driver") ++count;
+                require(count && count <= s.following.size() && errors.IsSequence() && errors.size() == count &&
+                        s.start_error > 0 && s.start_velocity > 0, at + " invalid start/following limits");
+                for (size_t i = 0; i < count; ++i) {
+                    s.following[i] = errors[i].as<double>();
+                    require(std::isfinite(s.following[i]) && s.following[i] >= s.start_error,
+                            at + " invalid following_error");
+                }
+            }
+        }
         config.robot.servo = LoadServoSettings(robot["servo"]);
         robot["servo"] = ServoSettingsToYaml(config.robot.servo);
         robot["hardware"] = hw;

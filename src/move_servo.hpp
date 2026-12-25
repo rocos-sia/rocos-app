@@ -17,6 +17,7 @@
 // Shenyang Institute of Automation, Chinese Academy of Sciences.
 // email: luoyang@sia.cn
 #pragma once
+#include "servo_motion_interface.hpp"
 
 #include <sockpp/udp_socket.h>
 #include <json.hpp>
@@ -45,7 +46,7 @@ namespace rocos {
 /// 首条运动指令单独保留并校验，后续使用序号严格递增的最新指令。
 /// 生命周期：SERVOING → STOPPING → STOPPED；校验失败进入 ERROR_STATE。
 /// mtx_ 保护指令、首点检查和模式切换；停止后才释放 socket。
-class MoveServo : public MotionInterface {
+class MoveServo : public MotionInterface, public ServoMotionInterface {
  public:
   /// @param hw          硬件接口指针（生命周期由 Robot 管理）
   /// @param model       运动学模型指针
@@ -74,7 +75,7 @@ class MoveServo : public MotionInterface {
   /// @brief 设置当前伺服模式（joint 或 cartesian）
   Result SetMode(MotionMode mode);
   // 故障/销毁立即中止资源；普通 Stop 保留控制周期以受限减速。
-  void Abort();
+  void Abort() override;
   struct Diagnostics {
     uint64_t cycle{0}, received_id{0}, control_cycles{0}, elapsed_periods{0};
     double success_rate{0};
@@ -85,7 +86,7 @@ class MoveServo : public MotionInterface {
   };
   Diagnostics GetDiagnostics() const;
   std::shared_ptr<ServoSession> GetSession() const { return session_; }
-  void CompleteCycle(Result result);
+  void CompleteCycle(Result result) override;
   RobotState GetPublishedState() const;
   nlohmann::json GetStatus() const;
 

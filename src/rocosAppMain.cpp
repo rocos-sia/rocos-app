@@ -39,6 +39,8 @@ int main(int argc, char* argv[]) {
         if (!gflags::GetCommandLineFlagInfoOrDie("http_control_ttl_seconds").is_default) {
             config.http_control_ttl_seconds = FLAGS_http_control_ttl_seconds;
         }
+        if (config.robot.streaming.enabled && config.http_host != "127.0.0.1")
+            throw std::invalid_argument("Streaming requires loopback HTTP");
         config.validate();
         LogManager::configure(config.logging);
         logging_initialized = true;

@@ -23,12 +23,12 @@ email: luoyang@sia.cn
 ]]
 
 cmake_minimum_required(VERSION 3.15)
-project(rocos_app VERSION 3.2.0 DESCRIPTION "ROCOS Application Library")
+project(rocos_app VERSION 4.0.0 DESCRIPTION "ROCOS Application Library")
 find_package(LibArchive REQUIRED)
 find_package(OpenSSL REQUIRED)
 
 # CMake VERSION 仅接受数字；完整 SemVer 版本单独拼接。
-set(ROCOS_APP_VERSION_PRERELEASE "rc.27")
+set(ROCOS_APP_VERSION_PRERELEASE "rc.1")
 set(ROCOS_APP_VERSION_FULL "${PROJECT_VERSION}")
 if(NOT ROCOS_APP_VERSION_PRERELEASE STREQUAL "")
     string(APPEND ROCOS_APP_VERSION_FULL "-${ROCOS_APP_VERSION_PRERELEASE}")
@@ -121,7 +121,7 @@ set(DEP_LIBS
         )
 
 
-add_library(logger SHARED src/logger.cpp src/log_event.cpp src/log_manager.cpp src/log_storage.cpp src/diagnostics_http_server.cpp)
+add_library(logger SHARED src/log_journal.cpp src/logger.cpp src/log_event.cpp src/log_manager.cpp src/log_storage.cpp src/diagnostics_http_server.cpp)
 target_include_directories(logger PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/json ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/httplib)
 target_link_libraries(logger PUBLIC spdlog::spdlog_header_only Threads::Threads)
 add_library(rocos::logger ALIAS logger)
@@ -181,6 +181,9 @@ add_library(robot
         src/move_null_jog.cpp
         src/move_svd_jog.cpp
         src/move_servo.cpp
+        src/streaming/online_target_generator.cpp
+        src/streaming/streaming_servo.cpp
+        src/streaming/transport.cpp
 
         src/position_controller.cpp
         src/joint_impedance_controller.cpp
@@ -219,6 +222,7 @@ if(ROCOS_ENABLE_TRACE)
     target_sources(robot PRIVATE src/trace/recorder.cpp)
 endif()
 add_library(rocos::robot ALIAS robot)
+set_target_properties(robot PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
 
 # 独立辨识示例只链接 Hardware 与模型算法，不构造或链接 Robot/Executor。
 add_library(identification_hardware STATIC src/hardware.cpp)
@@ -707,3 +711,23 @@ target_link_libraries(motion_preview_test PRIVATE robot)
 target_compile_definitions(motion_preview_test PRIVATE PREVIEW_TEST_URDF="${CMAKE_CURRENT_SOURCE_DIR}/config/robots/talon/robot.urdf")
 add_test(NAME motion_preview_test COMMAND motion_preview_test)
 set_tests_properties(motion_preview_test PROPERTIES TIMEOUT 40 WORKING_DIRECTORY "${ROCOS_OFFLINE_TEST_DIRECTORY}")
+
+install(TARGETS rocosAppMain robot logger RUNTIME DESTINATION bin COMPONENT v4
+        LIBRARY DESTINATION lib COMPONENT v4)
+
+add_executable(streaming_test test/streaming_test.cc src/streaming/online_target_generator.cpp)
+target_link_libraries(streaming_test PRIVATE ruckig::ruckig Threads::Threads)
+add_test(NAME streaming_test COMMAND streaming_test)
+set_tests_properties(streaming_test PROPERTIES TIMEOUT 45)
+
+set_target_properties(rocosAppMain PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+set_target_properties(robot logger PROPERTIES INSTALL_RPATH "$ORIGIN"
+        INSTALL_RPATH_USE_LINK_PATH TRUE)
+install(TARGETS ruckig sockpp nlopt LIBRARY DESTINATION lib COMPONENT v4)
+include(cmake/InstallRobot.cmake)
+
+add_executable(streaming_mujoco_runner EXCLUDE_FROM_ALL test/streaming_mujoco_runner.cc)
+target_link_libraries(streaming_mujoco_runner PRIVATE robot)
+
+add_executable(streaming_replay EXCLUDE_FROM_ALL test/streaming_replay.cc)
+target_link_libraries(streaming_replay PRIVATE ruckig::ruckig)

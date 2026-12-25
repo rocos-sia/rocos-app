@@ -30,6 +30,7 @@
 #include "types.hpp"
 #include "result.hpp"
 #include "servo_type.hpp"
+#include "streaming/streaming_types.hpp"
 #include "servo_session.hpp"
 #include "logger.hpp"
 #include "frame_registry.hpp"
@@ -48,6 +49,7 @@
 #include <random>
 
 namespace rocos {
+namespace stream { class Session; struct CommitGate; }
 
 class Robot {
 
@@ -114,6 +116,7 @@ class Robot {
 
   struct Config {
     ServoSettings servo;
+    stream::Config streaming;
     std::string hardware_config{"hardware_talon_config.yaml"};
     std::string impedance_config;
     int ecat_id{0};
@@ -302,6 +305,12 @@ class Robot {
   Result SaveFrames(const std::string& path = "") const;
   const std::string& GetFramesPath() const { return frames_.path(); }
   Result CaptureCalibrationPose(Frame& flange, std::vector<double>& joints, double& timestamp) const;
+  // Copy the current package installation; nullopt denotes an ordinary/new tool.
+  std::optional<ToolPackage> GetToolPackage(const std::string& name) const;
+  // ConflictTaskRunning: state disallows writes; CallingConflictError: stale installation.
+  Result SaveToolCalibration(const std::string& name, const ToolCalibrationSolution& solution,
+                             const std::string& digest, uint64_t revision,
+                             uint64_t& saved_revision);
 
   // MoveC 圆心+角度
   Result MoveC(const Frame& pose_start, const Frame& center_frame, double theta,
@@ -316,6 +325,10 @@ class Robot {
   Result PauseMotion();
   //! \brief 停止机器人运动，使机器人状态机进入 Stopped 状态
   Result StopMotion();
+  const stream::Config& StreamingConfig() const { return streaming_config_; }
+  Result StartStreamingServo(uint64_t id, int64_t lease, std::shared_ptr<stream::Session>& out,
+                             std::shared_ptr<stream::CommitGate> gate = {});
+  Result StopStreamingServo(uint64_t id);
   //! \brief 继续机器人运动，使机器人状态机进入 Running 状态
   Result ResumeMotion();
 
@@ -499,6 +512,8 @@ class Robot {
   std::string impedance_config_path_;
   bool simulated_master_{false};
 
+  stream::Config streaming_config_;
+  std::shared_ptr<stream::Session> stream_session_;
   ServoSettings servo_settings_;
   MotionMode servo_mode_{MotionMode::kJointPosition};  // 伺服运动模式: kJointPosition | kCartesianPosition
 
@@ -509,6 +524,7 @@ class Robot {
   std::shared_ptr<RtLogProducer> rt_log_producer_{
       LogManager::instance().createRtProducer(),
       [](RtLogProducer* producer) { LogManager::instance().releaseRtProducer(producer); }};
+  LogContext log_context_{currentLogContext()};
   Logger::logger_ptr log_ptr_ = nullptr;
 
   // FSM 初始状态是 ERROR_STATE，构造时会进入一次；用它区分“初始进入”和“真正的错误进入”

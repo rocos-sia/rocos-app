@@ -12,7 +12,13 @@
 </div>
 :warning: Rocos-App is under development, not finished~ :thinking:
 
-本次版本统一为 `3.1.0`，实际版本以 `CMakeLists.txt` 为准。共享内存 ABI 2 与 v1 不兼容，主站和 App 必须同步重编译、停机升级。版本号不代表已完成实机验收；维护规则见 [版本维护 skill](.agents/skills/rocos-version-maintenance/SKILL.md)。
+本地内测工作区版本为 `4.0.0-rc.1`，实际版本以 `CMakeLists.txt` 为准。共享内存 ABI 2 与 v1 不兼容，主站和 App 必须同步重编译、停机升级。版本号不代表已完成实机验收；维护规则见 [版本维护 skill](.agents/skills/rocos-version-maintenance/SKILL.md)。
+
+## v4 内测仿真
+
+本分支交付单臂 `rocosAppMain`、控制库 `rocos::robot` 和客户端 `librocos::librocos`。双臂组合应用由 `dualarm` 分支单独维护和构建。它消费本分支的安装包，不需要把双臂源码合入 v4。
+
+[单臂接入与控制库安装](docs/streaming_servo.md) · [单臂验证](docs/streaming_servo_test_report.md)
 
 ## Introduction
 

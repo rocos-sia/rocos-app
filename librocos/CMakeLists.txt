@@ -8,7 +8,7 @@ endif()
 
 find_package(Threads REQUIRED)
 set(ROCOS_SOURCE_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
-add_library(librocos STATIC src/robot.cpp)
+add_library(librocos STATIC src/robot.cpp src/streaming.cpp)
 add_library(librocos::librocos ALIAS librocos)
 set_target_properties(librocos PROPERTIES OUTPUT_NAME rocos POSITION_INDEPENDENT_CODE ON)
 target_compile_features(librocos PUBLIC cxx_std_17)

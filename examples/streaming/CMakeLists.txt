@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.15)
+project(streaming_examples LANGUAGES CXX)
+find_package(librocos CONFIG REQUIRED)
+foreach(name model observer stale_probe)
+    add_executable(librocos_streaming_${name} ${name}.cpp)
+    target_link_libraries(librocos_streaming_${name} PRIVATE librocos::librocos)
+endforeach()

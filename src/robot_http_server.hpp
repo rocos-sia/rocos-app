@@ -39,6 +39,7 @@
 
 namespace rocos {
 
+namespace stream { class Channel; }
 class LuaScriptEngine;
 
 class RobotHttpServer {
@@ -209,6 +210,7 @@ private:
     void submitTask(std::function<void()> func);
 
     Robot* robot_;
+    std::unique_ptr<stream::Channel> streaming_;
     LuaScriptEngine* script_engine_;
     std::unique_ptr<httplib::Server> server_;
     std::unique_ptr<std::thread> thread_;

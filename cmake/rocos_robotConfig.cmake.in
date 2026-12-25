@@ -1,0 +1,22 @@
+@PACKAGE_INIT@
+# Relocatable, Linux-only development package. Resolve this package's DSOs
+# before looking for dependencies (which may update PACKAGE_PREFIX_DIR).
+set_and_check(rocos_robot_LIBRARY_DIR "${PACKAGE_PREFIX_DIR}/lib")
+set_and_check(rocos_robot_INCLUDE_DIR "${PACKAGE_PREFIX_DIR}/include/rocos_robot")
+set_and_check(rocos_robot_LIBRARY "${rocos_robot_LIBRARY_DIR}/librobot.so.@PROJECT_VERSION_MAJOR@")
+set_and_check(rocos_robot_LOGGER "${rocos_robot_LIBRARY_DIR}/liblogger.so")
+set(rocos_robot_VERSION_FULL "@ROCOS_APP_VERSION_FULL@")
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+find_dependency(Eigen3)
+find_dependency(yaml-cpp)
+find_dependency(OpenSSL)
+if(NOT TARGET rocos::robot)
+    add_library(rocos::robot SHARED IMPORTED)
+    set_target_properties(rocos::robot PROPERTIES
+        IMPORTED_LOCATION "${rocos_robot_LIBRARY}"
+        INTERFACE_COMPILE_FEATURES cxx_std_17
+        INTERFACE_INCLUDE_DIRECTORIES "${rocos_robot_INCLUDE_DIR};${rocos_robot_INCLUDE_DIR}/.."
+        INTERFACE_LINK_LIBRARIES "${rocos_robot_LOGGER};Threads::Threads;Eigen3::Eigen;yaml-cpp;OpenSSL::Crypto")
+endif()
+check_required_components(rocos_robot)
