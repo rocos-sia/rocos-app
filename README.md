@@ -12,7 +12,13 @@
 </div>
 :warning: Rocos-App is under development, not finished~ :thinking:
 
-本次版本统一为 `3.1.0`，实际版本以 `CMakeLists.txt` 为准。共享内存 ABI 2 与 v1 不兼容，主站和 App 必须同步重编译、停机升级。版本号不代表已完成实机验收；维护规则见 [版本维护 skill](.agents/skills/rocos-version-maintenance/SKILL.md)。
+双臂应用版本沿用 `3.2.0-rc.23`，控制库版本由外部 v4 安装包决定。本地修改尚未提交或发布。
+
+## dualarm 分支入口
+
+本分支独立构建 `rocosDualArmMain`。先安装 v4 单臂开发包，再按[双臂接入](docs/streaming_dualarm.md)构建和验证。模型示例与[仿真记录](docs/streaming_dualarm_test_report.md)随本分支维护。
+
+历史单臂源码、子模块和下方单臂说明留作追溯，当前根 CMake 不编译仓库内的 `src/` 或 `librocos/`。单臂控制代码只在 `v4` 更新。
 
 ## Introduction
 

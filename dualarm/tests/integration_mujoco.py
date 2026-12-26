@@ -16,6 +16,15 @@ from extended_checks import check_models, check_frames, check_motion
 from calibration_checks import check_calibration
 
 ROOT = Path(__file__).resolve().parents[2]
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+HTTP, DIAG = free_port(), free_port()
+while HTTP == DIAG:
+    DIAG = free_port()
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -38,7 +47,7 @@ def wait_for(fn, timeout=10):
 
 
 def call(path, body=None, headers=None, expected=0):
-    request = urllib.request.Request('http://127.0.0.1:8080' + path,
+    request = urllib.request.Request(f'http://127.0.0.1:{HTTP}' + path,
         data=None if body is None else json.dumps(body).encode(),
         headers={'Content-Type': 'application/json', **(headers or {})})
     with OPENER.open(request, timeout=4) as response:
@@ -130,7 +139,7 @@ def check_rci(left, right, client, report, output):
         left_port.bind(('127.0.0.1', 0))
         right_port.bind(('127.0.0.1', 0))
         ports = [left_port.getsockname()[1], right_port.getsockname()[1]]
-    sdk = subprocess.run([str(client), *map(str, ports)], text=True,
+    sdk = subprocess.run([str(client), *map(str, ports), str(HTTP)], text=True,
                          capture_output=True, timeout=14, check=False)
     (output / 'librocos.log').write_text(sdk.stdout + sdk.stderr)
     assert sdk.returncode == 0, sdk.stderr
@@ -148,8 +157,9 @@ def check_rci(left, right, client, report, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--app', type=Path, default=ROOT / 'build/dualarm/bin/rocosDualArmMain')
+    parser.add_argument('--app', type=Path, default=ROOT / 'build/standalone/bin/rocosDualArmMain')
     parser.add_argument('--sim', type=Path, default=ROOT.parent / 'rocos-mujoco/build/headless/bin/rocos_mujoco_sim')
+    parser.add_argument('--model', type=Path, default=ROOT.parent / 'rocos-mujoco/config/dualarm')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--tool-packages', action='store_true',
                         help='Exercise configured package calibration with six valid simulated poses')
@@ -165,14 +175,14 @@ def main():
     suffix = '_shoulder' if args.shoulder else ''
     urdf_name = f'dualarm{suffix}.urdf'
     sim_duration = 18 if args.rci_only else (120 if args.tool_packages else 65)
-    master_ids = (os.getpid() * 2, os.getpid() * 2 + 1) if args.rci_only else (0, 1)
+    master_ids = (os.getpid() * 2, os.getpid() * 2 + 1)
     args.app = args.app.resolve()
     args.sim = args.sim.resolve()
     args.output = (args.output or ROOT / 'build/dualarm' /
                    ('integration-rci' if args.rci_only else 'integration')).resolve()
     if ipc(master_ids):
         raise RuntimeError(f'Master IPC already exists: {ipc(master_ids)}')
-    for port in (8080, 8082):
+    for port in (HTTP, DIAG):
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(('127.0.0.1', port))
@@ -187,12 +197,10 @@ def main():
     def start(name, command):
         log = (args.output / f'{name}.log').open('w')
         logs.append(log)
-        return subprocess.Popen([str(x) for x in command], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+        return subprocess.Popen([str(x) for x in command], cwd=ROOT, env=dict(os.environ, HOME=str(args.output)), stdout=log, stderr=subprocess.STDOUT)
 
     try:
-        subprocess.run([str(args.app), '--config', str(ROOT / f'dualarm/config/app{suffix}.yaml'), '--check_config'],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=15)
-        model = ROOT.parent / 'rocos-mujoco/config/dualarm'
+        model = args.model.resolve()
         config = args.output / 'simulation.json'
         config.write_text(json.dumps({'model': str(model / f'mjcf/scene{suffix}.xml'), 'masters': [
             {'ecat_id': i, 'hardware_config': str(model / f'hardware_{side}.yaml')}
@@ -218,17 +226,20 @@ def main():
             child = {'schema_version': 1, 'robot_config': str(model / f'app/robot_{side}{suffix}.yaml'),
                      'device_config': str(device_dir / 'device.json'), 'tool_library': str(device_dir / 'tools'),
                      'scripts': str(ROOT / 'scripts'), 'web_root': str(ROOT / 'web')}
-            if args.rci_only:
-                override = device_dir / 'sim-master.json'
-                override.write_text(json.dumps({'robot': {
+            override = device_dir / 'sim-master.json'
+            override.write_text(json.dumps({'robot': {
                     'ecat_id': master_id, 'master': {'id': master_id}}}))
-                child['user_config'] = str(override)
+            child['user_config'] = str(override)
             (args.output / f'{side}.json').write_text(json.dumps(child))
         app_config = args.output / 'app.json'
         app_config.write_text(json.dumps({'schema_version': 1,
+            'http_host': '127.0.0.1', 'http_port': HTTP,
+            'diagnostics': {'host': '127.0.0.1', 'port': DIAG},
             'workcell': {'urdf': str(model / 'urdf' / urdf_name), 'asset_root': str(model)},
             'arms': {side: {'config': f'{side}.json'} for side in ('left', 'right')},
             'logging': {'directory': str(args.output / 'logs')}}))
+        subprocess.run([str(args.app), '--config', str(app_config), '--check_config'], check=True,
+                       env=dict(os.environ, HOME=str(args.output)), timeout=15)
         sim = start('simulator', [args.sim, '--config', config])
         sim_deadline = time.monotonic() + sim_duration + 10
         def sim_ready():
@@ -249,6 +260,20 @@ def main():
         assert [a['base_link'] for a in listing['arms']] == (['left_base', 'right_base'] if args.shoulder else ['base_link', 'base_link'])
         report['pids'] = {'app': app.pid, 'simulator': sim.pid}
         report['checks'].append('one App exposes two independent 7-axis Robots')
+        assert listing['capabilities']['pair_state'] and not listing['capabilities']['streaming']['paired']
+        combined = call('/api/arms/pair/robot/state')
+        info = call('/api/arms/pair/robot/info')
+        assert combined['instance_id'] == info['instance_id'] == listing['instance_id']
+        for arm in arms:
+            assert not combined[arm.side]['is_enabled']
+            assert [j['name'] for j in combined[arm.side]['joint_states']] == [
+                j['name'] for j in info[arm.side]['joint_infos']]
+        try:
+            call('/api/arms/pair/robot/streaming/status')
+            raise AssertionError('Streaming status is available while disabled')
+        except urllib.error.HTTPError as error:
+            assert error.code == 404
+        report['checks'].append('paired state and info work with Streaming disabled and no leases')
         for arm in arms:
             assert not arm.state()['is_enabled']
             assert arm.request('robot/info')
@@ -262,8 +287,8 @@ def main():
             assert app.wait(timeout=12) == 0, 'Orderly shutdown failed'
             report['passed'] = True
             return
-        check_models(call, OPENER, model, report, urdf_name)
-        check_frames(arms, call, OPENER, report)
+        check_models(call, OPENER, model, report, urdf_name, HTTP)
+        check_frames(arms, call, OPENER, report, HTTP)
         assert left.headers['X-Rocos-Control-Token'] != right.headers['X-Rocos-Control-Token']
         busy = left.request('control/acquire', {'client_id': 'another-client'}, 3008)
         assert busy['has_owner'] and 'token' not in busy
@@ -359,12 +384,12 @@ def main():
         report['checks'].append('independent disable/release; released token rejected; right lease survives')
         # Read-only diagnostics: shared stream, correct arm attribution, and no credentials.
         def diagnostic_events():
-            with OPENER.open('http://127.0.0.1:8082/api/dualarm/logs?limit=500', timeout=4) as response:
+            with OPENER.open(f'http://127.0.0.1:{DIAG}/api/dualarm/logs?limit=500', timeout=4) as response:
                 return json.load(response)['data']['events']
         events = wait_for(lambda: (v if any(e['operation'] and e['operation']['name'] == 'POST control/release' for e in v) else False) if (v := diagnostic_events()) else False)
         for side, index in [('left', 0), ('right', 1)]:
             scoped = [e for e in events if e['arm'] == side]
-            assert scoped and all(e['ecat_id'] == index and e['device_id'] == f'dualarm_integration_{side}' for e in scoped)
+            assert scoped and all(e['ecat_id'] == master_ids[index] and e['device_id'] == f'dualarm_integration_{side}' for e in scoped)
             assert any(e['module'] == 'Robot' and 'Motion completed' in e['message'] for e in scoped)
             assert any(e['operation'] and e['operation']['name'] == 'POST robot/movej' and e['operation']['outcome'] == 'accepted' for e in scoped)
             assert any(e['operation'] and e['code'] == 3007 and e['operation']['outcome'] == 'rejected' for e in scoped)
@@ -375,12 +400,12 @@ def main():
         serialized = json.dumps(events)
         for arm in arms:
             assert arm.headers['X-Rocos-Control-Token'] not in serialized
-        with OPENER.open('http://127.0.0.1:8082/api/logs?limit=500', timeout=4) as response:
+        with OPENER.open(f'http://127.0.0.1:{DIAG}/api/logs?limit=500', timeout=4) as response:
             alerts = json.load(response)['data']['events']
         assert all(len(e) == 6 and e['level'] in ('warn', 'error', 'critical') for e in alerts)
-        with OPENER.open('http://127.0.0.1:8082/api/logs/file/latest', timeout=4) as response:
+        with OPENER.open(f'http://127.0.0.1:{DIAG}/api/logs/file/latest', timeout=4) as response:
             file_text = response.read().decode()
-        assert 'arm=left ecat_id=0' in file_text and 'arm=right ecat_id=1' in file_text
+        assert f'arm=left ecat_id={master_ids[0]}' in file_text and f'arm=right ecat_id={master_ids[1]}' in file_text
         assert 'request_id=' in file_text
         for arm in arms:
             assert arm.headers['X-Rocos-Control-Token'] not in file_text
@@ -391,7 +416,7 @@ def main():
         assert app.wait(timeout=12) == 0, 'Orderly shutdown failed'
         time.sleep(0.1)
         # Known dualarm hardware layout: seven 30-byte input PDOs, status first.
-        for i in (0, 1):
+        for i in master_ids:
             data = Path(f'/dev/shm/pd_input_v2_{i}').read_bytes()
             for joint in range(7):
                 status = struct.unpack_from('<H', data, 30*joint)[0]

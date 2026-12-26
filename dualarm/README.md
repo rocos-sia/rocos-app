@@ -1,21 +1,23 @@
 # 独立双臂 App
 
 `rocosDualArmMain` 在一个进程中管理两个独立 `Robot`，链接现有 `rocos::robot`。
-`rocosAppMain`、单臂配置解析器和单臂 HTTP 服务保持原样。默认不构建双臂目标。
+`rocosAppMain`、单臂配置解析器及双臂入口共享 v4 的可选 StreamingServo。默认配置关闭该功能。
+
+v4 本地内测请使用[独立安装和双臂调用说明](../docs/streaming_dualarm.md)及[最新仿真报告](../docs/streaming_dualarm_test_report.md)。下文保留原双臂分支的调用说明和历史记录。固定主站 0/1 的旧示例不能用于 v4 自动验收。
+
+双臂状态可以直接读 `GET /api/arms/pair/robot/state`。外部模型通过 `find_package(rocos_dualarm CONFIG REQUIRED)` 链接 `rocos::dualarm`，使用 `sendPair` 和 `finishPair`。管理端通过 `GET /api/arms/pair/robot/streaming/status` 核对会话、末序号和 `normal_stop_confirmed`。完整契约见[本地 HTTP 草案](../docs/streaming_dualarm.md#http-双臂管理与数据)。
 
 ## 构建与配置检查
 
-从 rocos-app 根目录执行：
+从本分支根目录执行。`V4_PREFIX` 是已安装的控制库和客户端 SDK 前缀，`DUAL_MODEL_ROOT` 是双臂 MuJoCo 模型目录。使用全新构建目录，避免旧版头文件与库混用。
 
 ```bash
-cmake -S . -B build/dualarm -DCMAKE_BUILD_TYPE=Release -DROCOS_BUILD_DUALARM=ON
-cmake --build build/dualarm --target rocosDualArmMain dualarm_unit_test --parallel 2
-./build/dualarm/bin/rocosDualArmMain --config dualarm/config/app.yaml --check_config
-ctest --test-dir build/dualarm -R '^dualarm_' --output-on-failure
+cmake -S . -B build/standalone -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$V4_PREFIX" -DROCOS_DUALARM_MODEL_DIR="$DUAL_MODEL_ROOT/urdf"
+cmake --build build/standalone --parallel 2
+ctest --test-dir build/standalone --output-on-failure
+cmake --install build/standalone --prefix "$PWD/build/dualarm-v4"
 ```
-
-依赖搜索路径沿用本机已有 CMake 设置；例如本地安装的 Pinocchio 可以通过
-`-DCMAKE_PREFIX_PATH="$PWD/build/deps/prefix"` 指定。依赖仍由原有核心库管理。
 
 入口配置独立采用 `schema_version: 1`，只接受以下字段：
 
@@ -40,7 +42,7 @@ ctest --test-dir build/dualarm -R '^dualarm_' --output-on-failure
 先在 MuJoCo 仓库启动双臂仿真，再在本仓库运行：
 
 ```bash
-./build/dualarm/bin/rocosDualArmMain --config dualarm/config/app.yaml
+./build/standalone/bin/rocosDualArmMain --config dualarm/config/app.yaml
 ```
 
 HTTP 接口：
@@ -164,7 +166,7 @@ SDK 仅增加只读 `Robot::GetToolPackage`、带状态门闩的 `Robot::SaveToo
 
 ## 实际 MuJoCo 联调
 
-停止已有主站 0/1、8080/8082 服务，再从本仓库执行：
+测试脚本使用独立主站 ID 和动态 HTTP、诊断端口。先确认仿真模型和程序路径，再从组合应用根目录执行下列命令。
 
 ```bash
 python3 dualarm/tests/integration_mujoco.py
@@ -173,7 +175,7 @@ python3 dualarm/tests/integration_mujoco.py
 只验证双路 RCI UDP 时，使用独立的仿真主站 ID 和两路自动分配的 UDP 端口。
 
 ```bash
-cmake --build build/dualarm --target rocosDualArmMain dualarm_rci_client --parallel 2
+cmake --build build/standalone --target rocosDualArmMain dualarm_rci_client --parallel 2
 python3 dualarm/tests/integration_mujoco.py --rci-only
 ```
 
@@ -301,7 +303,7 @@ python3 dualarm/tests/integration_mujoco.py --tool-packages \
 详见同级 [MuJoCo 肩部试验说明](../../rocos-mujoco/config/dualarm/SHOULDER_TRIAL.md)。
 
 可执行 `python3 dualarm/tests/integration_mujoco.py --shoulder --output build/dualarm-shoulder/integration`
-进行完整仿真联调。它自行启动两个进程，要求主站 0/1、端口 8080/8082 空闲，结果写入指定目录。
+进行完整仿真联调。它自行启动两个进程，使用独立主站 ID 和动态端口，结果写入指定目录。
 
 ## 使能保持
 

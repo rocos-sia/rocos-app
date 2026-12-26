@@ -1,4 +1,6 @@
 #include "dualarm_http_server.hpp"
+#include "streaming_group.hpp"
+#include "pair_completion.hpp"
 
 #include <arpa/inet.h>
 #include <openssl/rand.h>
@@ -130,11 +132,32 @@ Json State(Robot& robot) {
           {"hw_state",
            {{"joint_num", snap.joint_num}, {"state", snap.hardware_state}}}};
 }
+// Snapshots are collected independently. Never report completion from
+// received sequence numbers, or merge unrelated single-arm sessions.
+Json PairStatus(stream::Channel& left, stream::Channel& right) {
+  auto a = left.status();
+  auto b = right.status();
+  const PairCompletion pair(a, b);
+  const auto delta = a.contains("sampled_ns") && b.contains("sampled_ns")
+      ? std::abs(a.at("sampled_ns").get<int64_t>() - b.at("sampled_ns").get<int64_t>()) : -1;
+  return {{"same_group", pair.session != 0}, {"session", pair.session},
+          {"pair_seq", pair.published}, {"complete_seq", pair.complete},
+          {"last_pair_applied", pair.lastApplied()}, {"stopped", pair.stopped},
+          {"normal_stop_confirmed", pair.normal},
+          {"sample_delta_ns", delta}, {"left", std::move(a)}, {"right", std::move(b)}};
+}
 }  // namespace
 
 DualArmHttpServer::DualArmHttpServer(DualArmController& controller)
     : controller_(controller), instance_id_(InstanceId()) {
   const auto& config = controller.Config();
+  for (unsigned i = 0; i < 2; ++i) {
+    if (controller.Arm(i).StreamingConfig().enabled) {
+      if (config.http_host != "127.0.0.1") throw std::invalid_argument("streaming requires loopback");
+      streams_[i] = std::make_unique<stream::Channel>(controller.Arm(i), config.control_ttl_seconds,
+                                                     i+1, config.arms[i].robot.ecat_id);
+    }
+  }
   if (!config.model_urdf.empty())
     model_ = std::make_unique<ModelBundle>(config.model_urdf,
                                            config.model_asset_root);
@@ -148,7 +171,7 @@ DualArmHttpServer::DualArmHttpServer(DualArmController& controller)
       const std::string side = req.matches[1];
       if (side == "left" || side == "right") {
         const size_t index = side == "left" ? 0 : 1;
-        context = {index == 0 ? LogScope::Left : LogScope::Right,
+        context = {index == 0 ? deviceScope(0) : deviceScope(1),
                    controller_.Config().arms[index].robot.ecat_id};
       }
     }
@@ -271,6 +294,8 @@ void DualArmHttpServer::Handle(const httplib::Request& req,
           {{"execution_mode", "independent"},
            {"instance_id", instance_id_},
            {"arms", arms},
+           {"pair_api_prefix", "/api/arms/pair"},
+           {"controller_version", ROCOS_DUALARM_CONTROLLER_VERSION},
            {"model_url", model_ ? Json("/api/workcell/model") : Json(nullptr)},
            {"capabilities",
             {{"jog", {"joint", "cartesian", "nullspace", "svd"}},
@@ -280,12 +305,87 @@ void DualArmHttpServer::Handle(const httplib::Request& req,
              {"tool_package_calibration", true},
              {"tool_packages", false},
              {"rci", true},
+             {"pair_state", true},
              {"command_protocol", 1},
+             {"streaming", {{"left",bool(streams_[0])},{"right",bool(streams_[1])},
+                            {"paired",bool(streams_[0] && streams_[1])}}},
              {"synchronized_motion", false}}}});
     return;
   }
   const std::string side = req.matches[1], group = req.matches[2],
                     action = req.matches[3];
+  if (side == "pair" && group == "robot" && req.method == "GET" &&
+      (action == "state" || action == "info")) {
+    Json result = {{"instance_id", instance_id_}};
+    for (size_t i = 0; i < 2; ++i) {
+      auto& robot = controller_.Arm(i);
+      auto& member = result[i ? "right" : "left"];
+      if (action == "info") {
+        member = robotInfoJson(robot.GetJointInfo());
+      } else {
+        auto& context = controller_.Context(i);
+        std::lock_guard<std::mutex> lock(context.status_mutex);
+        member = State(robot);
+        context.commands.Observe(member);
+        member.update(context.commands.Metadata(instance_id_));
+      }
+    }
+    Reply(res, true, 0, "ok", result);
+    return;
+  }
+  if (group == "robot" && action.rfind("streaming/", 0) == 0) {
+    const bool pair = side == "pair";
+    const size_t arm = side == "right" ? 1 : 0;
+    if ((!pair && side != "left" && side != "right") || !streams_[arm] || (pair && !streams_[1])) {
+      NotFound(res);
+      return;
+    }
+    auto& channel = *streams_[arm];
+    if (req.method == "GET" && action == "streaming/status") {
+      auto data = pair ? PairStatus(channel, *streams_[1]) : channel.status();
+      Reply(res,true,0,"ok",data);
+      return;
+    }
+    if (req.method != "POST") { NotFound(res); return; }
+    const auto body = Body(req);
+    if (!pair && action == "streaming/subscribe") {
+      Reply(res,true,0,"ok",channel.subscribe(body.at("port").get<int>()));
+      return;
+    }
+    std::unique_lock<std::mutex> first(controller_.Context(arm).command_mutex),second;
+    if (pair) second=std::unique_lock<std::mutex>(controller_.Context(1).command_mutex);
+    auto authorized = [&](size_t i, const char* header) {
+      return !controller_.Context(i).lease.Authorize(req.get_header_value(header),
+                                                     req.get_header_value("X-Rocos-Client-Id"));
+    };
+    if (!authorized(arm,"X-Rocos-Control-Token") || (pair && !authorized(1,"X-Rocos-Right-Token"))) {
+      Reply(res,false,3007,"Control right required");
+      return;
+    }
+    channel.renew();
+    if (pair) streams_[1]->renew();
+    if (action == "streaming/start") {
+      const auto port = body.at("port").get<int>();
+      const auto request = body.value("request_id", "");
+      const auto data = pair ? DualArmStreamingGroup::Start(channel, *streams_[1], port, request)
+                             : channel.start(port, request);
+      Reply(res, true, 0, "ok", data);
+    } else if (action == "streaming/stop") {
+      const auto& id = body.at("session");
+      if (!id.is_number_unsigned() || !id.get<uint64_t>())
+        throw std::invalid_argument("expected a positive session id");
+      if (pair) {
+        // The pair route must never stop an independent left-arm writer.
+        const auto status = PairStatus(channel, *streams_[1]);
+        if (status.at("session") != id)
+          throw std::invalid_argument("unknown pair session");
+      }
+      channel.stop(id.get<uint64_t>());
+      Reply(res, true, 0, "stop requested",
+            pair ? PairStatus(channel, *streams_[1]) : Json::object());
+    } else NotFound(res);
+    return;
+  }
   const std::set<std::string> robot_get{
       "state",          "info",         "move_status", "enabled",
       "command_status", "tcp",          "tool_frames", "object_frames",
@@ -453,6 +553,7 @@ void DualArmHttpServer::Handle(const httplib::Request& req,
           "Invalid or missing control credentials for selected arm");
     return;
   }
+  if (streams_[index]) streams_[index]->renew(group == "control" && action == "release");
   if (group == "robot" && action == "rci/enable") {
     const auto result = robot.EnableRci();
     ReplyRci(res, result, robot.GetRciStatus(), "RCI enabled");

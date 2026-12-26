@@ -1,0 +1,12 @@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+find_dependency(librocos CONFIG)
+set(rocos_dualarm_CONTROLLER_VERSION "@rocos_robot_VERSION_FULL@")
+get_target_property(_includes librocos::librocos INTERFACE_INCLUDE_DIRECTORIES)
+if(NOT EXISTS "${_includes}/librocos/streaming.h")
+    set(rocos_dualarm_FOUND FALSE)
+    set(rocos_dualarm_NOT_FOUND_MESSAGE "The installed v4 Streaming SDK is required")
+    return()
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/rocos_dualarmTargets.cmake")
+check_required_components(rocos_dualarm)

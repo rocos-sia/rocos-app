@@ -5,6 +5,7 @@
 #include "dualarm_controller.hpp"
 #include "httplib.h"
 #include "model_bundle.hpp"
+#include "streaming/transport.hpp"
 
 namespace rocos::dualarm {
 class DualArmHttpServer {
@@ -20,6 +21,7 @@ class DualArmHttpServer {
   void HandleModel(const httplib::Request& req, httplib::Response& res,
                    const std::string& action);
   DualArmController& controller_;
+  std::unique_ptr<stream::Channel> streams_[2];
   std::unique_ptr<ModelBundle> model_;
   std::string instance_id_;
   httplib::Server server_;

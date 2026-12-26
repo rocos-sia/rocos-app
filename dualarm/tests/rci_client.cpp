@@ -54,8 +54,9 @@ void WaitForMotion(Condition ready, std::future<void>& active) {
   }
 }
 
-void CheckRci(uint16_t left_port, uint16_t right_port) {
+void CheckRci(uint16_t left_port, uint16_t right_port, uint16_t http_port) {
   librocos::Options left_options;
+  left_options.http_port = http_port;
   left_options.arm = "left";
   left_options.udp_port = left_port;
   auto right_options = left_options;
@@ -139,9 +140,10 @@ void CheckRci(uint16_t left_port, uint16_t right_port) {
 
 int main(int argc, char** argv) {
   try {
-    Require(argc == 3, "Expected left and right UDP ports");
+    Require(argc == 3 || argc == 4, "Expected left and right UDP ports");
     CheckRci(static_cast<uint16_t>(std::stoi(argv[1])),
-             static_cast<uint16_t>(std::stoi(argv[2])));
+             static_cast<uint16_t>(std::stoi(argv[2])),
+             argc == 4 ? static_cast<uint16_t>(std::stoi(argv[3])) : 8080);
   } catch (const std::exception& error) {
     std::cerr << "Dual-arm librocos RCI: " << error.what() << '\n';
     return 1;

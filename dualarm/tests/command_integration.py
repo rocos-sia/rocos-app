@@ -2,7 +2,6 @@
 """Command protocol regression on owned masters, ephemeral ports and fixtures."""
 import argparse
 import concurrent.futures
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -37,10 +36,17 @@ def wait(predicate, timeout=15):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser', type=Path, action='append', default=[])
+    parser.add_argument('--app', type=Path, default=ROOT/'build/standalone/bin/rocosDualArmMain')
+    parser.add_argument('--mujoco', type=Path, default=MUJOCO)
+    parser.add_argument('--output', type=Path, default=ROOT/'build/dualarm/command-regression')
     args = parser.parse_args()
-    output = ROOT / 'build/dualarm/command-regression'
+    mujoco = args.mujoco.resolve()
+    output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     masters = [60000000 + os.getpid() * 10 + index for index in range(2)]
+    for master in masters:
+        if list(Path('/dev/shm').glob(f'*_{master}*')):
+            raise RuntimeError('master id in use')
     http, diagnostics = port(), port()
     while http == diagnostics:
         diagnostics = port()
@@ -55,11 +61,11 @@ def main():
     arms = {}
     for index, side in enumerate(('left', 'right')):
         master = write(f'{side}-master.json', {'master': {'id': masters[index], 'cycle': 1000, 'state': 'op'}})
-        robot = write(f'{side}-robot.json', {'schema_version': 1, 'name': f'dualarm_{side}_shoulder_v1', 'package_version': '1.0.0', 'urdf': str(MUJOCO / 'config/dualarm/urdf/dualarm_shoulder.urdf'), 'base_link': f'{side}_base', 'tip_link': f'{side.title()}_Link7', 'ecat_id': masters[index], 'hardware_config': str(MUJOCO / f'config/dualarm/hardware_{side}.yaml'), 'master_type': 'mujoco', 'master_config': master})
+        robot = write(f'{side}-robot.json', {'schema_version': 1, 'name': f'dualarm_{side}_shoulder_v1', 'package_version': '1.0.0', 'urdf': str(mujoco / 'config/dualarm/urdf/dualarm_shoulder.urdf'), 'base_link': f'{side}_base', 'tip_link': f'{side.title()}_Link7', 'ecat_id': masters[index], 'hardware_config': str(mujoco / f'config/dualarm/hardware_{side}.yaml'), 'master_type': 'mujoco', 'master_config': master})
         device = write(f'{side}/device.json', {'schema_version': 1, 'id': f'command_regression_{side}', 'expected_robot': {'name': f'dualarm_{side}_shoulder_v1', 'package_version': '1.0.0'}})
         arms[side] = {'config': write(f'{side}-app.json', {'schema_version': 1, 'robot_config': robot, 'device_config': device, 'tool_library': str(output / f'{side}-tools'), 'scripts': str(ROOT / 'scripts'), 'web_root': str(ROOT / 'web')})}
-    config = write('app.json', {'schema_version': 1, 'http_host': '127.0.0.1', 'http_port': http, 'http_control_ttl_seconds': 300, 'workcell': {'urdf': str(MUJOCO / 'config/dualarm/urdf/dualarm_shoulder.urdf'), 'asset_root': str(MUJOCO / 'config/dualarm')}, 'diagnostics': {'host': '127.0.0.1', 'port': diagnostics}, 'logging': {'directory': str(output / 'logs')}, 'arms': arms})
-    simulation = write('sim.json', {'model': str(MUJOCO / 'config/dualarm/mjcf/scene_shoulder.xml'), 'masters': [{'ecat_id': master, 'hardware_config': str(MUJOCO / f'config/dualarm/hardware_{side}.yaml')} for master, side in zip(masters, arms)], 'cycle_time_us': 1000, 'duration_sec': 300, 'visualize': False})
+    config = write('app.json', {'schema_version': 1, 'http_host': '127.0.0.1', 'http_port': http, 'http_control_ttl_seconds': 300, 'workcell': {'urdf': str(mujoco / 'config/dualarm/urdf/dualarm_shoulder.urdf'), 'asset_root': str(mujoco / 'config/dualarm')}, 'diagnostics': {'host': '127.0.0.1', 'port': diagnostics}, 'logging': {'directory': str(output / 'logs')}, 'arms': arms})
+    simulation = write('sim.json', {'model': str(mujoco / 'config/dualarm/mjcf/scene_shoulder.xml'), 'masters': [{'ecat_id': master, 'hardware_config': str(mujoco / f'config/dualarm/hardware_{side}.yaml')} for master, side in zip(masters, arms)], 'cycle_time_us': 1000, 'duration_sec': 300 if args.browser else 55, 'visualize': False})
 
     def start(name, command, cwd=ROOT, env=None):
         log = (output / f'{name}.log').open('w')
@@ -97,11 +103,14 @@ def main():
         return outcome if outcome['status'] in ('finished', 'stopped', 'rejected', 'failed') else False
 
     try:
-        start('sim', [str(MUJOCO / 'build/headless/bin/rocos_mujoco_sim'), '--config', simulation], MUJOCO)
+        sim = start('sim', [str(mujoco / 'build/headless/bin/rocos_mujoco_sim'), '--config', simulation], mujoco)
         def masters_ready():
             return all((Path('/dev/shm') / f'ecm_v2_{master}').exists() and (Path('/dev/shm') / f'ecm_v2_{master}').read_bytes()[68:72] == b'\x01\0\0\0' for master in masters)
         wait(masters_ready)
-        app = start('app', [str(ROOT / 'build/dualarm/bin/rocosDualArmMain'), '--config', config])
+        assert sim.poll() is None
+        for master in masters:
+            assert f'/dev/shm/ecm_v2_{master}' in Path(f'/proc/{sim.pid}/maps').read_text()
+        app = start('app', [str(args.app.resolve()), '--config', config])
         wait(lambda: all(state(side)['robot_state'] == 'IDLE' for side in arms))
         first_instance = state('left')['instance_id']
         for side in arms:
@@ -154,7 +163,7 @@ def main():
 
         app.terminate()
         app.wait(timeout=10)
-        start('app-restart', [str(ROOT / 'build/dualarm/bin/rocosDualArmMain'), '--config', config])
+        start('app-restart', [str(args.app.resolve()), '--config', config])
         wait(lambda: state('left')['instance_id'] != first_instance)
         request('left', 'control/heartbeat', {}, 3007)
         acquire('left')
@@ -179,7 +188,7 @@ def main():
         (output / 'result.json').write_text(json.dumps(report, indent=2))
         print(json.dumps(report, indent=2))
     finally:
-        for process in reversed(processes):
+        for process in reversed(processes[1:]):
             if process.poll() is None:
                 process.terminate()
                 try:
@@ -189,15 +198,10 @@ def main():
                     process.wait()
         for log in logs:
             log.close()
-        for master in masters:
-            bus = Path('/dev/shm') / f'ecm_v2_{master}'
-            if not bus.exists():
-                continue
-            with bus.open('rb') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                for pattern in (f'ecm_v2_{master}', f'pd_input_v2_{master}', f'pd_output_v2_{master}', f'sem.sync_v2_{master}_*'):
-                    for path in Path('/dev/shm').glob(pattern):
-                        path.unlink(missing_ok=True)
+        if processes:
+            assert processes[0].wait(timeout=440 if args.browser else 90)==0
+            for master in masters:
+                assert not Path(f'/dev/shm/ecm_v2_{master}').exists()
 
 
 if __name__ == '__main__':

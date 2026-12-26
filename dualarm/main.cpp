@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
     LogManager::configure(config.logging);
     logging = true;
     LogManager::instance().enableDetailedEvents(
-        {config.arms[0].robot.id, config.arms[1].robot.id});
+        {{"left", config.arms[0].robot.id}, {"right", config.arms[1].robot.id}});
     config.ValidateResources();
     if (check) {
       std::cout << "Dual-arm configuration validated: "
@@ -60,7 +60,7 @@ int main(int argc, char** argv) {
       // Ownership order guarantees HTTP workers stop before either Robot dies.
       DualArmController controller(config);
       DiagnosticsHttpServer diagnostics(LogManager::instance(),
-                                        config.diagnostics);
+                                        config.diagnostics, "/api/dualarm/logs");
       diagnostics.start();
       DualArmHttpServer server(controller);
       server.Start();

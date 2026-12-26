@@ -7,12 +7,12 @@ import urllib.parse
 import urllib.request
 
 
-def check_models(call, opener, model_root, report, urdf_name='dualarm.urdf'):
+def check_models(call, opener, model_root, report, urdf_name, http_port):
     data = call('/api/workcell/model')
     assert [a['arm'] for a in data['arms']] == ['left', 'right']
     assert len(set(sum([a['joint_names'] for a in data['arms']], []))) == 14
     assert data['root_link'] == 'base_link' and data['revision']
-    base = 'http://127.0.0.1:8080'
+    base = f'http://127.0.0.1:{http_port}'
     with opener.open(base + data['urdf_url']) as response:
         xml, etag = response.read(), response.headers['ETag']
         assert 'xml' in response.headers['Content-Type']
@@ -40,7 +40,7 @@ def check_models(call, opener, model_root, report, urdf_name='dualarm.urdf'):
                              'revision': data['revision'], 'unlisted_resources_rejected': True})
 
 
-def check_frames(arms, call, opener, report):
+def check_frames(arms, call, opener, report, http_port):
     left, right = arms
     identity = {'position': {'x': 0, 'y': 0, 'z': 0},
                 'orientation': {'x': 0, 'y': 0, 'z': 0, 'w': 1}}
@@ -64,7 +64,7 @@ def check_frames(arms, call, opener, report):
     left.request('robot/load_params/save', {})
     left.request('robot/load_params', {'mass': -1}, -2902)
     for kind in ('tool', 'object'):
-        url = 'http://127.0.0.1:8080' + left.prefix + f'robot/{kind}_frame?name=integration_frame'
+        url = f'http://127.0.0.1:{http_port}' + left.prefix + f'robot/{kind}_frame?name=integration_frame'
         request = urllib.request.Request(url, method='DELETE', headers=left.headers)
         with opener.open(request) as response:
             assert json.load(response)['success']

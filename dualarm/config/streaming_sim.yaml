@@ -1,0 +1,13 @@
+# Opt-in, shared thresholds for the two seven-axis MuJoCo models only.
+robot:
+  streaming:
+    enabled: true
+    bind_address: "127.0.0.1"
+    first_command_timeout_ms: 1000
+    command_timeout_ms: 250
+    command_port: 0
+    state_hz: 250
+    max_readers: 4
+    start_error: 0.035
+    start_velocity: 0.03
+    following_error: [0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08]

@@ -19,7 +19,7 @@ DualArmController::DualArmController(const DualArmConfig& config)
           "Master cycle does not match robot configuration");
   }
   for (size_t i = 0; i < robots_.size(); ++i) {
-    ScopedLogContext log_scope({i == 0 ? LogScope::Left : LogScope::Right,
+    ScopedLogContext log_scope({i == 0 ? deviceScope(0) : deviceScope(1),
                                 config_.arms[i].robot.ecat_id});
     contexts_[i] = std::make_unique<ArmApiContext>(config_.control_ttl_seconds);
     robots_[i] = std::make_unique<Robot>(config_.arms[i].robot);
@@ -35,7 +35,7 @@ bool DualArmController::Shutdown() {
   std::array<std::future<bool>, 2> workers;
   for (size_t i = 0; i < robots_.size(); ++i) {
     workers[i] = std::async(std::launch::async, [&, i] {
-      ScopedLogContext log_scope({i == 0 ? LogScope::Left : LogScope::Right,
+      ScopedLogContext log_scope({i == 0 ? deviceScope(0) : deviceScope(1),
                                   config_.arms[i].robot.ecat_id});
       auto& robot = *robots_[i];
       try {
