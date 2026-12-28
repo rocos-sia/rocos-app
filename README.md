@@ -12,7 +12,7 @@
 </div>
 :warning: Rocos-App is under development, not finished~ :thinking:
 
-双臂应用版本沿用 `3.2.0-rc.23`，控制库版本由外部 v4 安装包决定。本地修改尚未提交或发布。
+双臂应用内测版 `3.2.0-rc.24` 使用独立的 v4 控制库，实际版本由 CMake 和外部安装包确定。参见[现场配置迁移与回滚](dualarm/README.md#现场配置迁移与回滚)。
 
 ## dualarm 分支入口
 

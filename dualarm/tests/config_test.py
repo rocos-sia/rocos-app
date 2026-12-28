@@ -35,7 +35,8 @@ with tempfile.TemporaryDirectory(prefix='rocos-dualarm-config-') as name:
     cases = 0
     def run(data, expected, message=''):
         global cases
-        write(root / 'entry.json', data)
+        if data is not None:
+            write(root / 'entry.json', data)
         result = subprocess.run([str(binary), '--config', str(root / 'entry.json'), '--check_config'],
                                 cwd='/', capture_output=True, text=True, timeout=10)
         output = result.stdout + result.stderr
@@ -82,4 +83,38 @@ with tempfile.TemporaryDirectory(prefix='rocos-dualarm-config-') as name:
     left_child = json.loads(left_child_path.read_text())
     write(left_child_path, dict(left_child, device_config='../right/device.json'))
     run(base, False, 'different frame paths')
+    write(left_child_path, left_child)
+    write(child_path, child)
+    # Validate deployment identity without a bus, controller or enabled drives.
+    settings = {'enabled': True, 'start_error': 0.005, 'start_velocity': 0.01,
+                'following_error': [0.02] * 7}
+    for side in ('left', 'right'):
+        folder = root / side
+        app = json.loads((folder / 'app.json').read_text())
+        write(folder / 'app.json', dict(app, user_config='user.json'))
+        write(folder / 'user.json', {'robot': {'streaming': settings}})
+    # A top-level switch would let the entry disagree with its device files.
+    for override in (dict(master_type='ecm'), dict(simulated_master=False),
+                     dict(hardware=True), dict(simulation=True)):
+        run(dict(base, **override), False, 'Unknown dualarm field')
+    # Reuse the same entry on disk, changing only the device-layer inputs.
+    run(base, True, 'streaming.hardware=false')
+    for side in ('left', 'right'):
+        folder = root / side
+        model = json.loads((folder / 'robot.json').read_text())
+        write(folder / 'robot.json', dict(model, master_type='ecm'))
+        master = json.loads((folder / 'master.json').read_text())['master']
+        write(folder / 'master.json', {'master': dict(master, cpuidx=0,
+              eni=str(source / 'config/robots/talon/eni7.xml'))})
+        if side == 'left':
+            run(None, False, 'Incompatible Streaming deployments')
+    run(None, True, 'streaming.hardware=true')
+    # HTTP binding is independent of the Streaming UDP endpoint.
+    for host in ('127.0.0.1', '0.0.0.0', '192.0.2.10'):
+        run(dict(base, http_host=host), True, 'streaming.hardware=true')
+    run(dict(base, http_host=''), False)
+    write(root / 'right/user.json', {'robot': {'streaming': dict(settings, bind_address='0.0.0.0')}})
+    run(dict(base, http_host='0.0.0.0'), False, 'bind_address')
+    write(root / 'right/user.json', {'robot': {'streaming': {'enabled': False}}})
+    run(dict(base, http_host='192.0.2.10'), True, 'streaming.hardware=false')
     print(f'PASS: {cases} offline configuration cases')

@@ -1,0 +1,4 @@
+# Site-specific limits must be verified before enabling StreamingServo.
+robot:
+  streaming:
+    enabled: false

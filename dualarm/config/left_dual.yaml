@@ -1,7 +1,7 @@
-# Reuse the sibling MuJoCo robot/hardware model, with separate device data.
 schema_version: 1
-robot_config: ../../../rocos-mujoco/config/dualarm/app/robot_left.yaml
+robot_config: robots/left.yaml
 device_config: devices/left/device.yaml
-tool_library: ../../build/dualarm/tools/left
+tool_library: tools/left
 scripts: ../../scripts
 web_root: ../../web
+user_config: streaming.yaml

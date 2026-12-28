@@ -1,0 +1,10 @@
+schema_version: 1
+name: dualarm_right
+package_version: "1.0.0"
+urdf: ../model/urdf/dualarm.urdf
+base_link: base_link
+tip_link: Right_Link7
+ecat_id: 1
+hardware_config: ../model/hardware_right.yaml
+master_type: mujoco
+master_config: ../model/app/master_right.yaml

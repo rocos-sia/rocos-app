@@ -209,6 +209,7 @@ def run(args):
             discovery = call("", "arms")
             assert discovery["pair_api_prefix"] == "/api/arms/pair"
             assert discovery["capabilities"]["pair_state"] and discovery["capabilities"]["streaming"]["paired"]
+            assert discovery["capabilities"]["streaming"]["hardware"] is False
             assert discovery["controller_version"].startswith("4.")
             combined = call("pair", "robot/state")
             info = call("pair", "robot/info")

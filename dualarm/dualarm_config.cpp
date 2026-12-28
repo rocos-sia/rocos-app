@@ -67,6 +67,8 @@ DualArmConfig DualArmConfig::Load(const std::string& filename) {
   }
   if (left.master_cycle_us != right.master_cycle_us)
     throw std::invalid_argument("Arms require equal master cycles");
+  if (!left.streamingCompatibleWith(right))
+    throw std::invalid_argument("Incompatible Streaming deployments");
   if (left.streaming.enabled && right.streaming.enabled && left.streaming.command_port &&
       left.streaming.command_port == right.streaming.command_port)
     throw std::invalid_argument("Arms require distinct streaming ports");
@@ -116,8 +118,6 @@ DualArmConfig DualArmConfig::Load(const std::string& filename) {
       config.diagnostics.port == 0 ||
       config.http_port == config.diagnostics.port)
     throw std::invalid_argument("Invalid dual-arm host, ports or control TTL");
-  if ((left.streaming.enabled || right.streaming.enabled) && config.http_host != "127.0.0.1")
-    throw std::invalid_argument("Streaming requires loopback HTTP");
   config.logging.validate();
   config.diagnostics.validate();
   // Device snapshots must describe the services actually owned by this process.

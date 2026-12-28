@@ -24,8 +24,10 @@ email: luoyang@sia.cn
 
 cmake_minimum_required(VERSION 3.15)
 project(rocos_dualarm VERSION 3.2.0 DESCRIPTION "ROCOS dual-arm application" LANGUAGES CXX)
-set(ROCOS_APP_VERSION_PRERELEASE "rc.23")
+set(ROCOS_APP_VERSION_PRERELEASE "rc.24")
 set(ROCOS_APP_VERSION_FULL "${PROJECT_VERSION}-${ROCOS_APP_VERSION_PRERELEASE}")
+message(STATUS "ROCOS-App version: ${ROCOS_APP_VERSION_FULL} (dualarm)")
+configure_file(include/ver.h.in ver.h @ONLY)
 
 # This branch consumes the installed controller. Never include its legacy
 # src/ or link an in-tree Robot, even if the checkout contains old files.

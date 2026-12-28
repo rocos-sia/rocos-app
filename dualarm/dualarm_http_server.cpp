@@ -153,7 +153,6 @@ DualArmHttpServer::DualArmHttpServer(DualArmController& controller)
   const auto& config = controller.Config();
   for (unsigned i = 0; i < 2; ++i) {
     if (controller.Arm(i).StreamingConfig().enabled) {
-      if (config.http_host != "127.0.0.1") throw std::invalid_argument("streaming requires loopback");
       streams_[i] = std::make_unique<stream::Channel>(controller.Arm(i), config.control_ttl_seconds,
                                                      i+1, config.arms[i].robot.ecat_id);
     }
@@ -308,7 +307,9 @@ void DualArmHttpServer::Handle(const httplib::Request& req,
              {"pair_state", true},
              {"command_protocol", 1},
              {"streaming", {{"left",bool(streams_[0])},{"right",bool(streams_[1])},
-                            {"paired",bool(streams_[0] && streams_[1])}}},
+                            {"paired",bool(streams_[0] && streams_[1])},
+                            {"hardware", streams_[0] && streams_[1] &&
+                                             controller_.Config().HardwareStreaming()}}},
              {"synchronized_motion", false}}}});
     return;
   }

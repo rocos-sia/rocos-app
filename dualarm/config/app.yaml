@@ -1,10 +1,10 @@
 schema_version: 1
 http_host: "127.0.0.1"
 http_port: 8080
-http_control_ttl_seconds: 300
+http_control_ttl_seconds: 5
 workcell:
-  urdf: ../../../rocos-mujoco/config/dualarm/urdf/dualarm.urdf
-  asset_root: ../../../rocos-mujoco/config/dualarm
+  urdf: model/urdf/dualarm.urdf
+  asset_root: model
 diagnostics:
   host: "127.0.0.1"
   port: 8082

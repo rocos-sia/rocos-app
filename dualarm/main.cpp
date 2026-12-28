@@ -13,7 +13,7 @@ void OnSignal(int) { stop_requested = 1; }
 int main(int argc, char** argv) {
   using namespace rocos;
   using namespace rocos::dualarm;
-  std::string file = "dualarm/config/app.yaml";
+  std::string file = ROCOS_DUALARM_DEFAULT_CONFIG;
   bool check = false;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -44,7 +44,9 @@ int main(int argc, char** argv) {
       std::cout << "Dual-arm configuration validated: "
                 << std::filesystem::absolute(file)
                 << " (left=" << config.arms[0].robot.ecat_id
-                << ", right=" << config.arms[1].robot.ecat_id << ")\n";
+                << ", right=" << config.arms[1].robot.ecat_id << ")"
+                << " streaming.hardware=" << std::boolalpha
+                << config.HardwareStreaming() << "\n";
     } else {
       const char* user_home = std::getenv("HOME");
       if (!user_home || !std::filesystem::path(user_home).is_absolute())

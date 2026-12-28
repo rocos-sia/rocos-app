@@ -1,7 +1,7 @@
 # 独立双臂 App
 
 `rocosDualArmMain` 在一个进程中管理两个独立 `Robot`，链接现有 `rocos::robot`。
-`rocosAppMain`、单臂配置解析器及双臂入口共享 v4 的可选 StreamingServo。默认配置关闭该功能。
+`rocosAppMain`、单臂配置解析器及双臂入口共享 v4 的可选 StreamingServo。是否启用由部署目录下的 `streaming.yaml` 决定。
 
 v4 本地内测请使用[独立安装和双臂调用说明](../docs/streaming_dualarm.md)及[最新仿真报告](../docs/streaming_dualarm_test_report.md)。下文保留原双臂分支的调用说明和历史记录。固定主站 0/1 的旧示例不能用于 v4 自动验收。
 
@@ -33,17 +33,22 @@ cmake --install build/standalone --prefix "$PWD/build/dualarm-v4"
 `--check_config` 校验模型、关节绑定及配置隔离，不连接主站、不创建 Robot、不写设备快照。
 启动时先检查两个主站及周期，再构造两个 Robot；双方必须进入下使能的 IDLE 后才开放 HTTP。
 
-示例要求同级目录中存在 `rocos-mujoco`，引用其双臂 URDF、硬件和主站配置。
-左右设备文件位于独立目录，工具库位于 `build/dualarm/tools/{left,right}`，设备 ID 为
-`dualarm_app_left` / `dualarm_app_right`。不要与其他控制程序同时控制主站 0/1。
-
 ## 运行
 
-先在 MuJoCo 仓库启动双臂仿真，再在本仓库运行：
+在源码根目录使用统一入口。先用 `--check_config` 检查实际部署。
 
 ```bash
-./build/standalone/bin/rocosDualArmMain --config dualarm/config/app.yaml
+./build/bin/rocosDualArmMain --check_config
+./build/bin/rocosDualArmMain --config dualarm/config/app.yaml
 ```
+
+省略 `--config` 时仍读取 `dualarm/config/app.yaml`。按上面的 `build/standalone` 示例编译时，将可执行文件目录换成 `build/standalone/bin`。正式启动前，确认两路主站、设备标识、模型、控制权限和现场急停条件。
+
+- `app.yaml` 仅配置公共服务、工作站模型与左右臂入口。不要在这里添加主站类型或运行模式开关。
+- `left_dual.yaml` 和 `right_dual.yaml` 引用 `robots/{left,right}.yaml`、独立的设备标定、工具库以及部署专用的 `streaming.yaml`。
+- `robots/` 中的单臂配置负责各自的主站类型、配置路径、ID、轴映射和模型路径。v4 校验两个已开启 Streaming 的设备能否配对。设备节点继续核对部署身份，避免误连。
+- `model/` 由部署提供，包含应与两侧配置一致的 URDF 和网格。源码示例使用双臂模型包，可将完整模型包放到 `dualarm/config/model/`，其中需有 `app/master_left.yaml`、`app/master_right.yaml`、`urdf/`、`meshes/` 和两侧硬件 YAML。缺少配置时启动失败，不会自动选择其他主站。
+- `simulation/` 保存独立的仿真示例。CMake 只使用这里的模板、示例设备和 `ROCOS_DUALARM_MODEL_DIR` 生成回归测试与安装包配置，避免收集现场参数。仅在隔离的仿真环境下使用这些示例。
 
 HTTP 接口：
 
@@ -294,7 +299,7 @@ python3 dualarm/tests/integration_mujoco.py --tool-packages \
 
 ## 肩部基坐标系试验配置
 
-`--config dualarm/config/app_shoulder.yaml` 选择 `left_base → Left_Link7` 与
+`--config dualarm/config/simulation/app_shoulder.yaml` 选择 `left_base → Left_Link7` 与
 `right_base → Right_Link7`；原 `app.yaml` 继续使用公共 `base_link`。
 两条链各七轴，设备数据、工具库与日志目录单独隔离。API 路径与主站 ID 不变。
 法兰/TCP 反馈和笛卡尔目标按各臂配置中的基坐标表达；先通过 `/api/arms` 的
@@ -345,3 +350,43 @@ python3 dualarm/tests/command_integration.py \
 ```
 
 执行前须构建 `rocosDualArmMain`、同级 MuJoCo 的 headless 模拟器和 Viz 双臂页面。
+
+## 现场配置迁移与回滚
+
+源码保留通用入口 `dualarm/config/app.yaml`。现场文件复制到 Git 忽略的
+`dualarm/config/local/`，保持现有 App 配置结构。目录存在不会自动开启硬件。
+在控制器的新工作区执行下列命令，旧部署保留供回滚。需要 Python 3.10 和 PyYAML。
+
+```bash
+# SITE_SOURCE 指向已验证的旧 App 配置目录，包含 devices、hardware、model、robots、tools。
+# MASTER_SOURCE 指向两个旧主站 YAML 和各自的 ENI，ECM_ROOT 指向 rocos-ecm 仓库。
+python3 scripts/prepare_dualarm_site.py --source "$SITE_SOURCE" \
+    --masters "$MASTER_SOURCE" --ecm-dir "$ECM_ROOT/config/dualarm"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_PREFIX_PATH="$V4_PREFIX" \
+    -DROCOS_DUALARM_DEFAULT_CONFIG=dualarm/config/local/app.yaml
+cmake --build build --parallel 2
+./build/bin/rocosDualArmMain --check_config
+```
+
+脚本只接受已核对的现场模型和两份七轴 ENI。任何目标目录已存在都会中止。
+在全新候选目录完成校验后再安排现场切换。脚本不连接总线、不启动主站、不替换当前运行程序。
+若复用已准备好的主站目录，只需为新工作区复制已验证的私有配置目录并重新核对其中的绝对路径。
+显式 `--config FILE` 始终优先。安装和仿真回归继续只使用 simulation 模板。
+在编译时未指定现场入口的构建中，验证实机配置请显式传入
+`--config dualarm/config/local/app.yaml --check_config`。
+
+| 私有目录中的文件 | 作用 |
+|---|---|
+| `app.yaml` | 两侧入口、HTTP、诊断、日志和公共模型 |
+| `left_from_right_dual.yaml`、`right_dual.yaml` | 机器人、设备、工具和共享 Streaming 参数 |
+| `robots/{left,right}.yaml` | 主站文件、不同的 ecat_id、URDF 和链末端 |
+| `hardware/{left,right}.yaml` | 每个驱动的方向、标定、换算及 0x60B1 前馈 |
+| `model/urdf/dualarm.urdf` | 左链来自 dualarm_left_from_right，SHA-256 为 `f051b0ff1c4e72db5539cdcdceba27c7983bf5e20534af0e8e3510fc0dedf3ec` |
+| `streaming.yaml` | 现场已验证的控制周期约束、跟随误差、速度及加速度缩放 |
+| `devices/`、`tools/` | 分侧设备标定和工具库 |
+
+主站在各自终端读取 `$ECM_ROOT/config/dualarm/left.yaml`、`right.yaml`。
+两侧分别引用同目录的 `eni7_left_60b1.xml` 和 `eni7_right_60b1.xml`。
+主站许可、设备标定和外部网格均不进入 Git。若需要回滚，先按现场流程停止任务、
+确认下使能并退出候选进程，再使用备份中配套的主站、库、App 和配置。不要混用新旧 PDO 映射。

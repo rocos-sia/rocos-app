@@ -1,13 +1,13 @@
 # StreamingServo 双臂调用
 
-**独立 dualarm 分支，本次匹配 v4 控制库 4.0.0-rc.1。** 版本号指控制库，双臂应用保留自己的版本。本地接口草案未发布至 Apifox。另见[双臂验证记录](streaming_dualarm_test_report.md)与[既有双臂功能](../dualarm/README.md)。
+**独立 dualarm 分支，本次匹配 v4 控制库 4.0.0-rc.2。** 版本号指控制库，双臂应用保留自己的版本。本地接口草案未发布至 Apifox。另见[双臂验证记录](streaming_dualarm_test_report.md)与[既有双臂功能](../dualarm/README.md)。
 
 ## 独立构建和升级
 
-先按 v4 分支的 `docs/streaming_servo.md` 安装控制库和客户端 SDK。下列命令在 dualarm 分支根目录执行。本次 `V4_PREFIX` 指向本地提交 `8ffe3f7` 的安装目录 `../rocos-app-v4/build/sync-v4/prefix`，`DUAL_MODEL_ROOT` 指向完整双臂 MuJoCo 模型目录，包含 app、urdf、mjcf 与硬件配置。
+先按 v4 分支的 `docs/streaming_servo.md` 安装控制库和客户端 SDK。下列命令在 dualarm 分支根目录执行。本次 `V4_PREFIX` 指向更新了主站检查的本地安装包 `../rocos-app-v4/build/v4/prefix`。旧的 `sync-v4/prefix` 仍限仿真。`DUAL_MODEL_ROOT` 指向完整双臂 MuJoCo 模型目录，包含 app、urdf、mjcf 与硬件配置。
 
 ```bash
-export V4_PREFIX="$(realpath ../rocos-app-v4/build/sync-v4/prefix)"
+export V4_PREFIX="$(realpath ../rocos-app-v4/build/v4/prefix)"
 export P="$PWD/build/dualarm-v4"
 cmake -S . -B build/standalone -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$V4_PREFIX" -DROCOS_DUALARM_MODEL_DIR="$DUAL_MODEL_ROOT/urdf"
@@ -29,6 +29,12 @@ cmake --build build/standalone-sdk --parallel 2
 `rocosDualArmMain` 在同一进程内创建两个来自 `rocos::robot` 的独立实例。无需另外启动单臂进程。一个 MuJoCo 世界包含两条七轴链，一个 App 内有两个 Robot，分别有主站、控制权、运动状态、关节限值、Streaming 通道和日志上下文。HTTP、诊断和场景模型由顶层统一提供。两臂均须使用独立的设备文件、工具目录和非重复的主站 ID，周期一致。在同一 URDF 中区分 base、tip 和关节绑定。使用 legacy 或 shoulder-v1 时，仿真场景、硬件、App 配置、URDF 必须属于同一配置组合。
 
 单臂配置中的 `robot.streaming` 分别控制左右两侧是否开放。群组写入要求两侧均已启用 Streaming，工作在 position/CSP，并由调用方显式使能至 STOPPED。`GET /api/arms` 用于发现能力。任一侧未准备好时先解决该侧问题，不自动改变另一侧的工作模式。
+
+### 区分实机与仿真
+
+本地草案新增布尔字段 `data.capabilities.streaming.hardware`。仅在两臂均由非仿真主站提供反馈且两个 Streaming 通道均已建立时返回 true。仿真或缺少任一通道时返回 false。两个 Streaming 通道分别连接仿真与实机时，配置加载直接拒绝。沿用 v4 的 Hardware、CSP、控制权和超时保护，未增加硬件专用的规划路径。
+
+`--check_config` 输出的 `streaming.hardware=true` 只描述配置。进程运行后的 `GET /api/arms` 表明通道能力。两者都不表示从站已处于 OP、驱动已使能或机械臂可以运动。对实机双臂使用各自的设备文件和主站映射。顶层 `http_host` 控制 HTTP 监听，默认 `127.0.0.1`。启用 Streaming 时也可指定本地网卡地址或 `0.0.0.0`。只绑定单个网卡地址时，本机使用回环地址的 SDK 和 DDS 节点将无法接入。跨机部署应限制 HTTP 端口的来源，控制接口与状态读取共用此端口。Streaming UDP 仍使用回环地址，诊断服务按 `diagnostics.host` 单独配置。本次未能在线核对 Apifox，未发布接口契约。
 
 安装目录中的 `app.yaml` 和 `app_shoulder.yaml` 保持默认关闭。随模型安装的 `app_streaming.yaml` 与 `app_shoulder_streaming.yaml` 显式启用本机 MuJoCo Streaming，引用 `streaming_sim.yaml`。这两份配置只用于匹配的仿真环境。自动测试会用私有端口和临时主站单独配置，不启动已有的主站 0/1。
 

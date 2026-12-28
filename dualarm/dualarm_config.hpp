@@ -16,5 +16,10 @@ struct DualArmConfig {
   DiagnosticsConfig diagnostics;
   static DualArmConfig Load(const std::string& filename);
   void ValidateResources() const;
+  // Deployment identity only. Drive readiness and enablement are checked separately.
+  bool HardwareStreaming() const {
+    return arms[0].robot.hardwareStreamingEnabled() &&
+           arms[1].robot.hardwareStreamingEnabled();
+  }
 };
 }  // namespace rocos::dualarm

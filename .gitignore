@@ -70,3 +70,11 @@ CATKIN_IGNORE
 **/command_log.csv
 **/log
 /.codegraph
+
+# Site model, device calibration output and installed tool data
+/dualarm/config/model/
+/dualarm/config/tools/
+/dualarm/config/devices/*/frames.yaml
+/dualarm/config/local/
+/dualarm/config/hardware/*.yaml
+/dualarm/config/*.bak*
