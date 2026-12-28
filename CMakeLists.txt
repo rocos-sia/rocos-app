@@ -28,7 +28,7 @@ find_package(LibArchive REQUIRED)
 find_package(OpenSSL REQUIRED)
 
 # CMake VERSION 仅接受数字；完整 SemVer 版本单独拼接。
-set(ROCOS_APP_VERSION_PRERELEASE "rc.1")
+set(ROCOS_APP_VERSION_PRERELEASE "rc.2")
 set(ROCOS_APP_VERSION_FULL "${PROJECT_VERSION}")
 if(NOT ROCOS_APP_VERSION_PRERELEASE STREQUAL "")
     string(APPEND ROCOS_APP_VERSION_FULL "-${ROCOS_APP_VERSION_PRERELEASE}")
@@ -617,7 +617,10 @@ set_tests_properties(virtual_wall_test PROPERTIES
 
 add_executable(app_config_test test/app_config_test.cc)
 target_link_libraries(app_config_test PRIVATE robot)
+set(ROCOS_RESOURCES_CONFIG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../rocos-resources/config"
+    CACHE PATH "External robot and device fixtures for configuration tests")
 target_compile_definitions(app_config_test PRIVATE
+        ROCOS_RESOURCES_CONFIG_DIR="${ROCOS_RESOURCES_CONFIG_DIR}"
         ROCOS_TEST_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/config/app.yaml")
 add_test(NAME app_config_test COMMAND app_config_test)
 

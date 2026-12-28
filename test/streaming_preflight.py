@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline rejection checks. No master, App listener, robot or controller is started."""
+"""Offline configuration and rejection checks. No master, App listener, robot or controller is started."""
 
 import argparse
 import json
@@ -35,14 +35,14 @@ def check(args):
     cfg = "--config=" + str(out / "app.json")
     results = {}
 
-    def invalid(name, command):
+    def run_case(name, command, *, valid=False):
         r = subprocess.run(command, cwd=out, env=env, timeout=10, text=True, capture_output=True)
         lines = (r.stdout + r.stderr).splitlines()
         (out / (name + ".log")).write_text("\n".join(lines))
-        assert r.returncode > 0 and lines, (name, lines)
-        results[name] = dict(exit=r.returncode, message=lines[-1])
+        assert lines and (r.returncode == 0 if valid else r.returncode > 0), (name, lines)
+        results[name] = dict(exit=r.returncode, message=lines[0] if valid else lines[-1])
 
-    def mutate(name, changes):
+    def mutate(name, changes, *, valid=False):
         originals = {}
         try:
             for relative, keys, value in changes:
@@ -54,7 +54,7 @@ def check(args):
                     node = node[key]
                 node[keys[-1]] = value
                 file.write_text(json.dumps(data))
-            invalid(name, [binary, cfg, "--check_config"])
+            run_case(name, [binary, cfg, "--check_config"], valid=valid)
         finally:
             for path, contents in originals.items():
                 path.write_bytes(contents)
@@ -73,27 +73,34 @@ def check(args):
     ]:
         mutate(field, [(user, ["robot", "streaming", field], value)])
     eni = Path(__file__).resolve().parents[1] / "config/robots/talon/eni7.xml"
-    mutate(
-        "non-simulated",
-        [
-            (user, ["robot", "master_type"], "ecm"),
-            (master, ["master", "cpuidx"], 0),
-            (master, ["master", "eni"], str(eni)),
-        ],
-    )
-    assert "requires MuJoCo" in results["non-simulated"]["message"], results["non-simulated"]
+    # Only parse configuration. Never open a bus or start a hardware controller.
+    ecm = [
+        (user, ["robot", "master_type"], "ecm"),
+        (master, ["master", "cpuidx"], 0),
+        (master, ["master", "eni"], str(eni)),
+    ]
+    mutate("ecm-streaming", ecm, valid=True)
+    mutate("ecm-invalid-following", ecm + [(user, ["robot", "streaming", "following_error"], [0.0] * 7)])
+    assert "invalid following_error" in results["ecm-invalid-following"]["message"]
+    # The HTTP listener is configurable independently of loopback-only Streaming UDP.
+    mutate("ecm-http-wildcard", ecm + [("app.json", ["http_host"], "0.0.0.0")], valid=True)
+    mutate("ecm-http-address", ecm + [("app.json", ["http_host"], "192.0.2.10")], valid=True)
+    run_case("http-cli-override", [binary, cfg, "--http_host=192.0.2.10", "--check_config"], valid=True)
+    mutate("ecm-udp-nonlocal", ecm + [(user, ["robot", "streaming", "bind_address"], "192.0.2.10")])
+    assert "bind_address" in results["ecm-udp-nonlocal"]["message"]
     mutate("inconsistent-id", [(master, ["master", "id"], 1)])
     bus = json.loads((out / master).read_text())["master"]["id"]
     runner = args.runner.resolve()
     for name, b in [("wrong-id", bus + 1), ("no-simulator", bus)]:
-        invalid(name, [runner, out / "app.json", str(b), str(os.getpid()), "initial", "1", "42"])
+        run_case(name, [runner, out / "app.json", str(b), str(os.getpid()), "initial", "1", "42"])
     path = out / master
     data = json.loads(path.read_text())
     data["master"]["cycle"] = 2000
     path.write_text(json.dumps(data))
-    invalid("wrong-period", [runner, out / "app.json", str(bus), str(os.getpid()), "initial", "1", "42"])
+    run_case("wrong-period", [runner, out / "app.json", str(bus), str(os.getpid()), "initial", "1", "42"])
     (out / "results.json").write_text(json.dumps(results, indent=2))
-    print(out, len(results), "invalid configurations rejected")
+    accepted = sum(case["exit"] == 0 for case in results.values())
+    print(out, accepted, "valid configurations accepted,", len(results) - accepted, "invalid cases rejected")
 
 
 if __name__ == "__main__":

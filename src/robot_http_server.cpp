@@ -256,7 +256,6 @@ void RobotHttpServer::submitTask(std::function<void()> func) {
 // ============================================================================
 
 void RobotHttpServer::run(const std::string& host, int port) {
-    if (streaming_ && host != "127.0.0.1") throw std::invalid_argument("streaming requires loopback");
     if (!server_->bind_to_port(host, port)) {
         throw std::runtime_error("Cannot bind control HTTP server to " + host + ":" + std::to_string(port));
     }
@@ -265,7 +264,6 @@ void RobotHttpServer::run(const std::string& host, int port) {
 }
 
 void RobotHttpServer::runAsync(const std::string& host, int port) {
-    if (streaming_ && host != "127.0.0.1") throw std::invalid_argument("streaming requires loopback");
     if (thread_ && thread_->joinable()) throw std::logic_error("Control HTTP server already started");
     if (!server_->bind_to_port(host, port)) {
         throw std::runtime_error("Cannot bind control HTTP server to " + host + ":" + std::to_string(port));

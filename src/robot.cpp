@@ -2334,7 +2334,7 @@ namespace rocos {
                                       std::shared_ptr<stream::CommitGate> gate) {
         auto command_lock = LockToolState();
         auto state_lock = impl_->lockState();
-        if (!streaming_config_.enabled || !simulated_master_ || work_mode_ != "position")
+        if (!streaming_config_.enabled || work_mode_ != "position")
             return Result::FunctionNotSupported;
         if (!IsEnabled()) return Result::NotEnabled;
         if (!id || lease <= stream::Now()) return Result::IllegalParameter;

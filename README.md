@@ -12,9 +12,14 @@
 </div>
 :warning: Rocos-App is under development, not finished~ :thinking:
 
-本地内测工作区版本为 `4.0.0-rc.1`，实际版本以 `CMakeLists.txt` 为准。共享内存 ABI 2 与 v1 不兼容，主站和 App 必须同步重编译、停机升级。版本号不代表已完成实机验收；维护规则见 [版本维护 skill](.agents/skills/rocos-version-maintenance/SKILL.md)。
+当前为 v4 内测，完整版本以 `CMakeLists.txt` 为准。共享内存 ABI 2 与 v1 不兼容，主站和 App 必须同步重编译、停机升级。版本号不代表已完成实机验收；维护规则见 [版本维护 skill](.agents/skills/rocos-version-maintenance/SKILL.md)。
 
-## v4 内测仿真
+## v4 单臂内测
+
+配置回归使用 RCM 仿真资源。仓库未内置 RCM 时，默认从同级 `rocos-resources/config` 加载
+`robots/rcm` 和 `devices/rcm_sim`。也可在 CMake 配置时指定
+`-DROCOS_RESOURCES_CONFIG_DIR=/path/to/rocos-resources/config`。
+此设置只对测试生效，不会修改现场配置或启动主站。
 
 本分支交付单臂 `rocosAppMain`、控制库 `rocos::robot` 和客户端 `librocos::librocos`。双臂组合应用由 `dualarm` 分支单独维护和构建。它消费本分支的安装包，不需要把双臂源码合入 v4。
 

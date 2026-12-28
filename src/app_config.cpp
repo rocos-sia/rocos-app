@@ -674,7 +674,6 @@ diagnostics: {host: 0.0.0.0, port: 8082, max_sse_clients: 4, max_downloads: 1}
             auto& s = config.robot.streaming;
             s.enabled = node["enabled"].as<bool>();
             if (node["bind_address"]) choice(node, "bind_address", {"127.0.0.1"}, at);
-            require(!s.enabled || master_type == "mujoco", at + " requires MuJoCo");
             auto read = [&](const char* key, int& value, int lo, int hi) {
                 if (node[key]) value = integer(node, key, lo, hi, at);
             };

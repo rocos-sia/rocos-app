@@ -1216,11 +1216,11 @@ TEST_CASE("Disabled CSP preparation rejects motion beyond stationary quantizatio
 
 #include "src/streaming/streaming_session.hpp"
 
-TEST_CASE("Streaming CSP transitions, conflict exclusion, invalidated handles and disable") {
+static void checkStreamingLifecycle(bool simulated) {
     using namespace rocos::stream;
     OfflineMaster offline;
     auto cfg = offline.config();
-    cfg.simulated_master = true;
+    cfg.simulated_master = simulated;
     cfg.streaming.enabled = true;
     cfg.streaming.start_error = .012;
     cfg.streaming.start_velocity = .1;
@@ -1285,4 +1285,26 @@ TEST_CASE("Streaming CSP transitions, conflict exclusion, invalidated handles an
     REQUIRE(wait("IDLE"));
     CHECK_FALSE(robot.IsEnabled());
     CHECK(session->closed.load());
+}
+
+TEST_CASE("Streaming CSP transitions, conflict exclusion, invalidated handles and disable") {
+    // The same isolated SHM provider exercises both paths. The non-simulated
+    // path must also pass Hardware's real-drive CSP confirmation (6061).
+    SUBCASE("simulated master") { checkStreamingLifecycle(true); }
+    SUBCASE("non-simulated master") { checkStreamingLifecycle(false); }
+}
+
+TEST_CASE("Streaming stays opt-in with a non-simulated master") {
+    using namespace rocos::stream;
+    OfflineMaster offline;
+    auto cfg = offline.config();
+    REQUIRE_FALSE(cfg.simulated_master);
+    REQUIRE_FALSE(cfg.streaming.enabled);
+    rocos::Robot robot(cfg);
+    REQUIRE(robot.SetEnabled() == Result::NoError);
+    std::shared_ptr<Session> session;
+    CHECK(robot.StartStreamingServo(1, Now() + 2000000000, session) == Result::FunctionNotSupported);
+    CHECK_FALSE(session);
+    CHECK(robot.GetStateString() == "STOPPED");
+    CHECK(robot.SetDisabled() == Result::NoError);
 }

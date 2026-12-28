@@ -137,6 +137,16 @@ class Robot {
     int master_cycle_us{0};
     std::string master_state{"op"};
     bool simulated_master{false};
+
+    // Deployment metadata only. Readiness, CSP and drive checks still run in Hardware.
+    [[nodiscard]] bool hardwareStreamingEnabled() const noexcept {
+      return streaming.enabled && !simulated_master;
+    }
+
+    [[nodiscard]] bool streamingCompatibleWith(const Config& peer) const noexcept {
+      return !streaming.enabled || !peer.streaming.enabled ||
+             simulated_master == peer.simulated_master;
+    }
   };
 
   explicit Robot();

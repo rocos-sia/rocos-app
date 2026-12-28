@@ -1,6 +1,6 @@
 # StreamingServo 单臂接入指南
 
-**4.0.0-rc.1 内测工作区，仅限 Linux 同机 MuJoCo 仿真。** 本文记录当前实现，属于本地接口草案。已查询 ROCOS API 的 Apifox 项目，在线规范还没有这里的 Streaming 及双臂路由。未写入 Apifox，未推送分支。正式接口以获批的在线规范为准。
+**单臂 v4 内测，使用同机控制接口。** StreamingServo 通过现有 Hardware 和共享内存获取主站反馈并提交 CSP 位置指令。仿真与实机共用同一条伺服路径。本文记录本地实现，本次未核验或修改 Apifox 在线契约。
 
 [单臂验证记录](streaming_servo_test_report.md)
 
@@ -16,9 +16,18 @@
 
 仅放行 position 工作模式和 CSP。首版不接入力矩、阻抗、笛卡尔目标、成段轨迹、跨机时钟、手节点或 LeRobot 采集。未修改关节和笛卡尔阻抗控制器、参数与测试预期。手臂外的设备需要各自的驱动周期与时间戳。
 
+### 主站与安全边界
+
+`robot.streaming.enabled` 默认关闭。启用后，配置加载和 `Robot::StartStreamingServo` 都不再限定主站类型。ECM 继续使用原来的 `master_type: ecm`、主站和驱动配置，按实机配置设置起步误差、速度、跟随误差和各项缩放。无需新增开关。主站类型必须如实配置，原有的硬件使能检查仍会区分是否为仿真。
+
+- `rocosAppMain` 使用 `http_host` 监听 HTTP，命令行 `--http_host` 可覆盖 YAML。启用 Streaming 不再限制 HTTP 地址。Streaming UDP 仍只使用 `127.0.0.1`，控制权和会话时限保持不变。跨机开放 HTTP 时，状态读取和控制操作共用同一端口，应限制网段或来源。
+- 使能前仍须通过 Hardware 的 CSP 检查。实机需要主站 OP、有效反馈、驱动状态字及实际模式显示（6061）。进入 Streaming 还要求 position、已使能、STOPPED、有效租约，且无脚本、RCI 或其他 Streaming 占用。
+- 规划周期来自 `Hardware::GetDt()`。原有的起步一致性、关节限位、跟随误差、反馈新鲜度、输入断流制动及看门狗继续生效。
+- `--check_config` 仅检查配置和资源，不连接实机。共享内存离线夹具和 MuJoCo 不验证现场驱动、总线时序或实体急停。双臂消费者须针对更新后的单臂库重新构建和验证。
+
 ## 从源码构建并安装到独立目录
 
-本机当前安装目录为 `build/v4-single`，可直接设置 `P="$PWD/build/v4-single"` 并跳到最小闭环。全新构建从 v4 仓库根目录执行。`PIN_PREFIX` 指向已安装的 Pinocchio 3.9.0。测试使用 Python 3.10+、PyYAML、NumPy 与单臂 MuJoCo 仿真器。
+从 v4 仓库根目录重新构建，旧安装包可能仍带有仿真限制。`PIN_PREFIX` 指向已安装的 Pinocchio 3.9.0。测试使用 Python 3.10+、PyYAML、NumPy 与单臂 MuJoCo 仿真器。
 
 ```bash
 cmake --preset release -DCMAKE_PREFIX_PATH="$PIN_PREFIX"
@@ -52,7 +61,7 @@ python3 scripts/test_streaming_mujoco.py --sim-bin "$SIM" --app-build "$P" \
 
 ## 配置与运行契约
 
-默认关闭。以下是测试夹具写入用户覆盖文件的示例片段，顶层 HTTP 也必须绑定 127.0.0.1。仅展示 streaming 节。不复制总线号、设备文件和路径。所有启动阈值均是仿真建议值。
+默认关闭。以下示例仅展示 streaming 节，`bind_address` 指定本机 UDP 地址。HTTP 监听由独立的 `http_host` 控制。不复制总线号、设备文件和路径。所有启动阈值均是仿真建议值。
 
 ```yaml
 robot:

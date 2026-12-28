@@ -443,15 +443,27 @@ TEST_CASE_FIXTURE(ConfigFixture, "MuJoCo connection needs no EtherCAT master res
     }
 }
 
-TEST_CASE("Repository RCM simulation config binds all driven joints") {
+TEST_CASE_FIXTURE(ConfigFixture, "Repository RCM simulation config binds all driven joints") {
     const auto source = fs::path(ROCOS_TEST_CONFIG_FILE).parent_path();
-    const auto config = rocos::AppConfig::load((source / "app_rcm.yaml").string());
+    auto entry = YAML::LoadFile((source / "app_rcm.yaml").string());
+    const auto resources = fs::exists(source / "robots/rcm/robot.yaml")
+                               ? source : fs::path(ROCOS_RESOURCES_CONFIG_DIR);
+    for (const char* key : {"robot_config", "device_config"}) {
+        const auto path = resources / entry[key].as<std::string>();
+        REQUIRE_MESSAGE(fs::is_regular_file(path), "Missing RCM fixture: " << path
+                        << ". Set ROCOS_RESOURCES_CONFIG_DIR to rocos-resources/config");
+        entry[key] = path.string();
+    }
+    for (const char* key : {"user_config", "scripts", "web_root", "tool_library"})
+        entry[key] = (source / entry[key].as<std::string>()).string();
+    write(directory / "app_rcm.yaml", entry);
+    const auto config = rocos::AppConfig::load((directory / "app_rcm.yaml").string());
     CHECK(config.robot.base_link == "base_link");
     CHECK(config.robot.tip_link == "Link_9");
     REQUIRE(config.robot.hardware.has_value());
     CHECK(config.robot.hardware->drives.size() == 8);
     CHECK_NOTHROW(config.validateResources());
-    const auto simulator = YAML::LoadFile((source / "robots/rcm/mjcf/mujoco.yaml").string());
+    const auto simulator = YAML::LoadFile((resources / "robots/rcm/mjcf/mujoco.yaml").string());
     CHECK(config.robot.ecat_id == simulator["ecat_id"].as<int>());
     CHECK(config.robot.master_cycle_us == simulator["cycle_time_us"].as<double>());
 }
