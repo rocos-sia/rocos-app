@@ -7,7 +7,7 @@
 | 模型链 | `base_link → link_7` |
 | 驱动 | `joint_1` 至 `joint_7`，ID 0–6，单位 rad |
 | App 默认后端 | ECM，主站 ID 0，周期 1000 μs |
-| 设备档案 | [talon_001](../../devices/talon_001/README.md) |
+| 设备档案 | [talon_001](../../devices/talon_001/device.yaml) |
 
 ## 文件
 
@@ -23,7 +23,7 @@
 
 ## 使用
 
-根目录 [app.yaml](../../app.yaml) 是 Talon App 模板；通过 rocos-cfg 选择实际设备、主站、网卡及相关路径后再使用。独立主站模板见 [ecm.yaml](../../ecm.yaml) 和 [igh.yaml](../../igh.yaml)。型号内的 `ecm.yaml` 与根目录同名文件供不同消费者读取，不能直接互换。
+根目录 [app.yaml](../../app.yaml) 是 Talon App 模板；通过 rocos-cfg 选择实际设备、主站、网卡及相关路径后再使用。本目录 [ecm.yaml](ecm.yaml) 供 App 读取。[igh.yaml](igh.yaml) 是独立主站模板，内含相对路径 `robots/talon/eni7.xml`，部署时需按实际文件位置核对，不能直接替代 App 的 `master_config`。
 
 URDF 使用 `package://self_robot_description/meshes/...` 引用本型号 mesh；visual 使用 `.glb`，collision 保留原 `.STL`。GLB 使用 glTF 标准 Y-up 坐标约定，由支持 GLB 的 URDF 查看器转换到 URDF Z-up。保持整个目录一起复制。硬件 PDO 名称及 ENI 对应已有总线资料，现场工程应选取与实际设备一致的配置。
 
@@ -33,4 +33,4 @@ MJCF 与 URDF 的七轴位置限位统一，仿真伺服参数保留。MJCF 物�
 
 视觉 GLB 由现有 STL 在 Blender 中赋予材质、UV 和自包含纹理，外观参考 [TALON 7-DoF协作机械臂](https://rocos-sia.feishu.cn/wiki/IO56wOZWEicpRpkXCB3cwHL9ndd) 宣传渲染图；原始几何、关节与碰撞模型保留。
 
-整理自 rocos-app 的 `config/robots/talon/`。URDF 保留 SolidWorks URDF Exporter 原始注释；网格、ENI 和型号资料的独立上游许可尚未附录，详见仓库 [来源说明](../../../THIRD_PARTY_NOTICES.md)。
+整理自 rocos-app 的 `config/robots/talon/`。URDF 保留 SolidWorks URDF Exporter 原始注释；网格、ENI 和型号资料的独立上游许可尚未附录。本仓库未附独立的 `THIRD_PARTY_NOTICES.md`，分发前需另行核实。

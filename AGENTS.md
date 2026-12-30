@@ -1,41 +1,42 @@
-# Repository Guidelines
+# ROCOS-App 协作规则
 
-## Project Structure & Module Organization
+Linux C++17 机器人控制器。先看任务涉及的源码与测试，再按需查 [文档导航](docs/README.md)。本文件维护各 AI 工具共用的项目规则。
 
-ROCOS-App is a Linux C++17 robot controller library with an HTTP/JSON API and Lua scripting. `src/` contains implementations and most module headers: hardware, robot state, motion planners, controllers, and HTTP services. `include/` holds shared headers. `test/` contains doctest suites and integration programs; `examples/` provides clients. Startup/hardware YAML files and Lua scripts live in `config/`; robot models (URDF, meshes, and model-specific YAML) live in `config/robots/`; tools and device settings live in `config/tools/` and `config/devices/`. `web/` contains built UI assets; `docs/` holds API and design documentation. Dependencies are vendored in `3rdparty/`. Generated binaries and libraries belong in `build/bin/` and `build/lib/`.
+## 工作边界
 
-## Build, Test, and Development Commands
+- 先看 `git status --short` 和相关差异，保留用户改动。修改源文件，勿改 `build/`、打包副本或生成的 `ver.h`。避免无关格式化和第三方改动。
+- 默认离线验证。启动控制器、连接设备、使能、发运动指令或运行相关集成程序前，需明确操作授权并核实已准备的硬件或仿真环境、配置、主站、总线 ID 和周期。测试名称、仿真模板或通过编译均不能证明现场安全。
+- 源码入口与状态见 [主程序](src/rocosAppMain.cpp)、[Robot](src/robot.cpp)、[执行器](src/executor.cpp) 和 [硬件层](src/hardware.cpp)。修改状态转换时区分请求受理、执行完成、停止和下使能。实时路径沿用[有界事件通道](docs/guides/logging_system.md#实时入口与隔离)，避免阻塞 I/O 和普通日志锁。
 
-Use CMake 3.15+ and a C++17 compiler. System dependencies include Boost, yaml-cpp, Eigen3, orocos-kdl, urdfdom, TinyXML, and TinyXML2.
+## 按任务取证
 
-```bash
-cmake -S . -B build                     # Configure; runtime configuration stays in config/
-cmake --build build -j                  # Build libraries, applications, and tests
-ctest --test-dir build --output-on-failure  # Run registered tests
-ctest --test-dir build -R '^move_joint_test$' --output-on-failure
-./build/bin/rocosAppMain --config=config/app.yaml
-```
+| 任务 | 先看什么 | 如何核对 |
+| --- | --- | --- |
+| 构建与测试 | [CMake 目标](CMakeLists.txt)、[预设](CMakePresets.json)、[构建步骤](README.md#cmake-presets) | 先初始化固定子模块和 Pinocchio 3.9.0，配置时传入安装前缀。预设需 CMake 3.21+ 和 Ninja |
+| 配置与模型 | [配置说明](config/README.md)、[解析实现](src/app_config.cpp)、[源码入口](config/app.yaml) | 路径相对声明它的 YAML。默认值 → 基础配置 → 单份 `user.yaml` → 显式 HTTP 参数。硬件 `joint_name` 绑定关节 |
+| 设计与历史 | [系统架构](docs/architecture/rocos_controller_architecture.md)、相关实现及测试 | 设计说明目标，实际行为查源码和运行证据。试验结论只适用于记录的基线。整理文档按 [文档维护技能](.agents/skills/rocos-doc-maintenance/SKILL.md) 执行 |
 
-The installed application defaults to `/opt/rocos/config/app.yaml`; source runs use `--config=config/app.yaml`. Each relative resource path resolves against the YAML file declaring it. The selected `user.yaml` overrides base settings; explicit HTTP flags take highest precedence. Use `--check_config` for validation without hardware and `--export_config=<directory>` for effective/master YAML export. See `config/README.md`. Configure the intended hardware or simulator before starting it; current entry-point flags do not include `--sim`.
-
-With CMake 3.21+ and Ninja, use the `debug`, `release`, `relwithdebinfo`, or `minsizerel` presets: `cmake --preset debug`, `cmake --build --preset debug --parallel 2`, then `ctest --preset debug`. Preset builds use separate `build/<preset>/` directories, with executables in `build/<preset>/bin/`; configurations and scripts are loaded directly from their configured paths. Local overrides belong in the ignored `CMakeUserPresets.json`.
-
-## Coding Style & Naming Conventions
-
-Use C++17, RAII, and explicit ownership; prefer `std::unique_ptr`. Follow nearby naming: snake_case filenames, PascalCase classes/public APIs, lowerCamelCase internal functions, and trailing underscores for member variables. Existing contributor instructions specify four spaces without tabs, while `.clang-format` uses Google's two-space default. Preserve surrounding indentation and avoid unrelated formatting changes. Use clang-format on touched code with this discrepancy in mind. Keep explanatory comments concise, generally in Chinese with English technical terms.
-
-## Testing Guidelines
-
-Use the bundled `test/doctest.h`. Name suites `test/<feature>_test.cc` and register executables with `add_test` in `CMakeLists.txt`. Add regression cases for changed motion, controller, or API behavior; no numeric coverage threshold is configured. Some standalone tests are excluded from CTest. Hardware-enabling and robot-motion integration tests require an explicitly prepared hardware/simulator environment.
+部署默认读取 `/opt/rocos/config/app.yaml`。源码运行显式选 `--config=config/app.yaml`。当前入口无 `--sim`，由配置选择后端。离线检查用 `--check_config`；`--export_config=<目录>` 会写出快照，使用独立目录。
 
 ## ROCOS API Source of Truth
 
-The online OpenAPI document in the Apifox MCP project "ROCOS API" is the sole authoritative source for ROCOS API definitions. For API implementation, integration, testing, documentation, or explanations, refresh and read that online specification and fetch the referenced resources needed for the task. No local API file, including `docs/rocos-API.yaml`, API design documents, return-code tables, or historical notes, overrides the online specification; local files are reference snapshots only. If Apifox cannot be accessed, state that the current contract could not be verified instead of treating local files as authoritative. Use source code to establish actual implementation behavior and explicitly identify any discrepancy with Apifox. Do not silently redefine the contract from the implementation or a local document.
+接口实现、联调、测试、文档和解释均先按 [rocos-api-maintenance](.agents/skills/rocos-api-maintenance/SKILL.md) 通过 MCP 刷新并读取 Apifox「ROCOS API」在线 OpenAPI 及所需引用。它是唯一接口契约。无法访问时明确标注“当前契约未核实”，不以本地快照、返回码表或代码代替。对照 [服务实现](src/robot_http_server.cpp) 报告差异，勿擅改契约。路由或错误码变化须核对相关文档，线上写入需相应授权和回读。
 
-## Commit & Pull Request Guidelines
+## 修改与验证
 
-History commonly uses `feat:`, `fix:`, `docs:`, `chore:`, and `example:` prefixes. Prefer these with specific, imperative summaries. PRs should describe behavior changes, related issues, validation commands/results, and hardware or simulation assumptions. Include screenshots for UI changes. Update HTTP API documentation when routes or return codes change. Edit source configurations under `config/`, not generated copies in `build/bin/`.
+- 延续周边缩进，不引入 Tab。新文件按 [.clang-format](.clang-format) 的 Google 基线，已有四空格区块保持原样。文件名用 `snake_case`，类和对外函数用 `PascalCase`，内部函数用 `lowerCamelCase`，成员用 `lower_case_`，常量和宏用 `UPPER_SNAKE_CASE`。
+- 使用 RAII，禁止裸 `new/delete`，优先 `std::unique_ptr`，仅共享所有权时用 `std::shared_ptr`。重写标注 `override`，按语义使用 `const`、`noexcept` 和常量引用。解引用前检查外部指针，处理返回值和 I/O 错误。解释与关键注释用中文，保留英文术语。
+- 运动、控制器或 API 行为改变时补回归。沿用 [doctest](test/doctest.h)，测试放 `test/<feature>_test.cc`，新目标通过 `add_test` 注册。独立程序未必在 CTest 中。示例（已配置 debug 预设）：
 
-## Repository Skills
+```bash
+cmake --build --preset debug --target move_joint_test --parallel 2
+ctest --preset debug -R '^move_joint_test$'
+```
 
-Before creating every Git commit, read and follow [rocos-version-maintenance](.agents/skills/rocos-version-maintenance/SKILL.md) to check and update the version, including documentation-only and maintenance commits. Determine whether the update is an internal-test increment or a patch increment from the user's explicit instructions; if unspecified, ask before choosing the final version or committing. Do not infer the choice from the current prerelease status or commit type. Include the version update in the same commit; reuse an update already prepared for that commit only when it matches the confirmed update type, rather than incrementing again on retries. Also use this skill for version bumps, internal test builds, release preparation, and SemVer decisions. Version maintenance alone does not authorize a Git commit, tag, push, or release publication.
+交付时说明实际命令、结果、未测项及硬件或仿真假设。文档改动运行 `python3 scripts/check_docs.py`。PR 说明行为变化和关联问题，UI 变化附截图。
+
+## 提交与版本
+
+每次提交前（含纯文档）及处理版本、内测或发布时，先读 [rocos-version-maintenance](.agents/skills/rocos-version-maintenance/SKILL.md)。以根 `CMakeLists.txt` 为唯一版本源。用户未明确内测、patch 或目标版本时，先询问再定版，不能按分支或提交类型猜测。每个提交只更新一次，重试复用已核实的本次更新，版本与改动同一提交。仅编辑不递增。
+
+只暂存本次范围，核查 `git diff --cached` 与 `git diff --cached --check`。提交说明优先用 `feat:`、`fix:`、`docs:`、`chore:` 或 `example:`。版本维护不自动授权提交、打标签、推送或发布。

@@ -86,7 +86,7 @@ program [host [http_port [udp_port [joint_index [amplitude_rad [duration_s]]]]]]
 
 默认地址 `127.0.0.1`，HTTP 8080，UDP 8081，关节索引 0，幅度 0.01 rad，轨迹持续 4 s。幅度与时间必须符合当前机器人限制。运动结束后 RCI 入口保持开启，可以继续启动新会话，关闭入口使用 `disableRci()`。
 
-`joint_6_7_sine` 使用独立参数格式，读取 App 导出的有效配置和 URDF，依赖 yaml-cpp、TinyXML2。启动时检查 J6/J7 已定位至零位，正常运动含首尾各 5 s 幅值过渡及额外 1 s 零位保持。数据分析使用 NumPy、Matplotlib，运行流程与安全检查详见 [J6/J7 示例说明](../docs/librocos_joint_6_7_sine_safety_review.md)。
+`joint_6_7_sine` 使用独立参数格式，读取 App 导出的有效配置和 URDF，依赖 yaml-cpp、TinyXML2。启动时检查 J6/J7 已定位至零位，正常运动含首尾各 5 s 幅值过渡及额外 1 s 零位保持。数据分析使用 NumPy、Matplotlib，运行流程与安全检查详见 [J6/J7 示例说明](../docs/verification/servo/librocos_joint_6_7_sine_safety_review.md)。
 
 轨迹按控制周期计数以 1 ms 步长推进。添加 `--all-joints` 可选择七轴同相工况，J1/J2/J3/J5 为 ±10°，J4/J6/J7 为 ±50°，所有运动轴须先独立定位到零位。`--realtime` 为发送线程申请 RR30。分析脚本根据 metadata 输出各运动轴结果。
 
@@ -110,10 +110,12 @@ PYTHONNOUSERSITE=1 python3 librocos/examples/analyze_joint_6_7_sine.py build/j67
 
 ## 测试
 
+以下主仓库测试要求先按 [构建说明](../README.md#cmake-presets) 准备固定子模块及 Pinocchio 安装目录。
+
 `librocos_test` 使用独立的 HTTP/UDP 协议对端，覆盖会话、回调、报文、新鲜度、异常及停止流程。主仓库构建中的 `librocos_robot_test` 使用真实 `RobotHttpServer + MoveServo` 和独立共享内存离线主站，覆盖往返位置轨迹、反复会话及非法首点，测试 jerk 为 10000。
 
 ```bash
-cmake -S . -B build
+cmake -S . -B build -DCMAKE_PREFIX_PATH="$PWD/build/deps/prefix"
 cmake --build build --target servo_robot_test --parallel 1
 ctest --test-dir build -R '^librocos_robot_test$' --output-on-failure
 ```

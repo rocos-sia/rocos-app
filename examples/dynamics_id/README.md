@@ -29,8 +29,10 @@ Studio 生成轨迹 → Hardware 执行与采集 → 实测 CSV
 
 ## 构建
 
+先按 [主仓库构建说明](../../README.md#cmake-presets) 准备子模块和 Pinocchio 前缀。以下命令使用独立于预设的 `build/` 目录。
+
 ```bash
-cmake -S . -B build
+cmake -S . -B build -DCMAKE_PREFIX_PATH="$PWD/build/deps/prefix"
 cmake --build build --target dynamicsIdMain jointImpedanceVelocityMain -j2
 ```
 

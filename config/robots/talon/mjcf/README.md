@@ -6,7 +6,7 @@
 | [talon.xml](talon.xml) | 七关节模型，7 个位置执行器，网格来自 `../meshes/` |
 | [mujoco.yaml](mujoco.yaml) | rocos-mujoco 启动模板，硬件来自 `../hardware.yaml` |
 
-启动模板的共享内存 ID 为 0、周期 1000 μs、`visualize: true`。以下命令从资源仓库根目录执行，程序需另外安装：
+启动模板的共享内存 ID 为 0、周期 1000 μs、`visualize: true`。以下命令从本仓库根目录执行，程序需另外安装：
 
 ```bash
 rocos_mujoco_sim --config config/robots/talon/mjcf/mujoco.yaml

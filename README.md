@@ -12,38 +12,32 @@
 </div>
 :warning: Rocos-App is under development, not finished~ :thinking:
 
-本次版本统一为 `3.1.0`，实际版本以 `CMakeLists.txt` 为准。共享内存 ABI 2 与 v1 不兼容，主站和 App 必须同步重编译、停机升级。版本号不代表已完成实机验收；维护规则见 [版本维护 skill](.agents/skills/rocos-version-maintenance/SKILL.md)。
+应用版本由 [CMakeLists.txt](CMakeLists.txt) 的 `project` 和 `ROCOS_APP_VERSION_PRERELEASE` 组合生成。共享内存 ABI 2 与 v1 不兼容，主站和 App 必须同步重编译、停机升级。版本号不代表已完成实机验收；维护规则见 [版本维护 skill](.agents/skills/rocos-version-maintenance/SKILL.md)。
 
 ## Introduction
 
-ROCOS-App is the application of robotics, which is designed as the robot controller for ROCOS. 
+ROCOS-App 是 Linux 上的 C++17 机器人控制器，提供运动规划、硬件适配、HTTP 服务和 Lua 脚本执行。
 
-首次接入或跨仓库排障，请从 [ROCOS 控制器软件架构与使用指南](docs/rocos_controller_architecture.md) 开始。文档包含六个核心仓库的调用关系、配置与资源复用、Talon 无头仿真示例及实机检查顺序。
+[文档导航](docs/README.md) · [开发协作规则](AGENTS.md) · [配置说明](config/README.md) · [文档检查](docs/README.md#maintenance)
+
+首次接入或跨仓库排障，请从 [ROCOS 控制器软件架构与使用指南](docs/architecture/rocos_controller_architecture.md) 开始。文档包含六个核心仓库的调用关系、配置与资源复用、Talon 无头仿真示例及实机检查顺序。
 
 ## 工具管理与六点法标定
 
-已接入 Viz 的真实工具管理、六点采集与标定计算。工具保存到 `robot.frames` 指定的 YAML，支持重命名、激活与重启恢复；标定计算后需明确保存并单独激活。操作顺序、坐标约定和接口衔接见 [六点法标定与工具管理](docs/tool_calibration.md)。
+已接入 Viz 的真实工具管理、六点采集与标定计算。工具保存到所选设备配置同目录的 `frames.yaml`，支持重命名、激活与重启恢复；标定计算后需明确保存并单独激活。操作顺序、坐标约定和接口衔接见 [六点法标定与工具管理](docs/guides/tool_calibration.md)。
 
 ## 控制器信息基线
 
-`GET /api/robot/info` 保留原有 `joint_infos`，增加 `info_schema_version: 1`、`controller`、`robot`、`master`、`slaves` 和 `slaves_complete`。App 编译版本、编译所用共享内存 ABI 及既有关节配置已提供；机器人身份、模型元数据、主站/ECM 版本及从站身份等尚未接入的值为 `null`，不会返回虚构版本或序列号。主站与机器人分组标记 `source: placeholder`；从站条目目前只来自驱动配置，`slaves_complete: false`，不表示已完成总线扫描或设备在线。
+查看 [信息序列化实现](src/robot_info_json.hpp) 和 [预期行为测试](test/http_control_rights_test.cc)，驱动单位迁移见 [配置说明](config/README.md#驱动器单位变换)。[早期信息模型说明](https://github.com/rocos-sia/rocos-app/blob/3c850caa06f81084ef965968bf88837610fb1f9b/README.md#L27-L31) 只供追溯。接口契约、应用和信息模型各有独立的版本号。
 
-该接口只读、无需控制权，也不刷新控制权 TTL。Viz 连接后读取，可手动刷新；后续接入真实采集时保持字段、类型、单位和来源语义一致。字段规范以 [Apifox ROCOS API](https://app.apifox.com/project/8387612) 为准，API 契约版本、App 软件版本和信息模型版本相互独立。
+现场判断还需核对实际设备与总线状态。配置中的从站条目不能证明设备在线。查询现行协议时按 [接口核对规则](AGENTS.md#rocos-api-source-of-truth) 刷新 [Apifox ROCOS API](https://app.apifox.com/project/8387612)。
 
 ## Dependencies
 
-- Pinocchio 3.9.0（Git submodule）
-- ruckig
-- nlopt
-- pin_ik（Git submodule，仅用于 IK）
-- Eigen3
-- protobuf
-- grpc
-- tinyFSM
+- Linux x86_64、C++17。系统依赖包括 Boost、Eigen3、yaml-cpp、LibArchive、OpenSSL、urdfdom、TinyXML 和 TinyXML2。Ubuntu 22.04 的安装命令见 [DEB 构建](docs/development/releases.md#本地构建)。
+- 初始化仓库固定的 `rocos-shm`、Pinocchio 3.9.0 和 `pin_ik` 子模块。Ruckig、NLopt、Boost.SML、Lua、sol2 等随源码提供。以 [构建清单](CMakeLists.txt) 启用的目标为准。
 
-
-
-Pinocchio 安装、自有类型边界及分阶段测试结果见 [后端迁移实现与验证](docs/pinocchio_backend_migration.md)。首次配置前初始化子模块，再执行 `bash cmake/build_pinocchio.sh build`，并向 CMake 传入 `-DCMAKE_PREFIX_PATH="$PWD/build/deps/prefix"`。
+Pinocchio 安装、自有类型边界及分阶段测试结果见 [后端迁移实现与验证](docs/design/pinocchio_backend_migration.md)。完整命令见下方构建示例。
 
 ## Usage
 
@@ -68,21 +62,20 @@ cmake --preset debug -DCMAKE_PREFIX_PATH="$PWD/build/deps/prefix"
 cmake --build --preset debug --parallel 2
 ctest --preset debug
 
-# 只构建一个目标或运行指定测试
-cmake --build --preset debug --target rocosAppMain --parallel 2
+# 只构建控制器和指定测试，执行对应测试
+cmake --build --preset debug --target rocosAppMain move_joint_test --parallel 2
 ctest --preset debug -R '^move_joint_test$'
 ```
 
-测试前先构建相应测试目标；仅构建 `rocosAppMain` 不会生成测试程序。`--parallel` 可按机器资源调整，测试预设默认输出失败详情。硬件使能和机器人运动集成程序仍需在明确准备好的硬件/模拟器环境中手动运行。
+测试前先构建相应测试目标。仅构建 `rocosAppMain` 不会生成测试程序。`--parallel` 可按机器资源调整，测试预设默认输出失败详情。硬件使能和机器人运动集成程序仍需在明确准备好的硬件/模拟器环境中手动运行。
 
 各配置独立使用 `build/<预设名>/`，可执行文件、动态库、编译数据库分别位于其下的 `bin/`、`lib/`、`compile_commands.json`。CMake 不再将 YAML、URDF 或脚本复制到 `bin/`。
 
 支持 CMake Presets 的 IDE 可直接选择上述配置。个人编译器路径或额外缓存变量可放入根目录 `CMakeUserPresets.json`，继承仓库预设；该文件已加入 Git 忽略规则。
 
-未使用预设时，原有 CMake 3.15+ 的手动方式仍可使用：`cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug`，随后执行 `cmake --build build --parallel 2`。
+未使用预设时，原有 CMake 3.15+ 的手动方式仍可使用：`cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH="$PWD/build/deps/prefix"`，随后执行 `cmake --build build --parallel 2`。
 
-共享内存使用 [rocos-shm](https://github.com/rocos-sia/rocos-shm) 子模块，固定提交
-`87c436c49777834964a5f1a38d46b4e0c74d34b2`（包 2.0.0，ABI 2，Linux x86_64）。
+共享内存使用 [rocos-shm](https://github.com/rocos-sia/rocos-shm) 子模块，实际固定提交用 `git ls-tree HEAD 3rdparty/rocos-shm` 核对（包 2.0.0，ABI 2，Linux x86_64）。
 `src/shared_memory_config.hpp` 仅保留兼容 include；不要在 App 内复制协议实现或跟随 main 构建。
 更新依赖时需同步编译主站、App 与监控工具，并运行
 `ctest --preset release -R '^(rocos_shm_v2|shared_memory_config_test|app_config_test|hardware_test)$'`。
@@ -111,9 +104,6 @@ ctest --preset debug -R '^move_joint_test$'
 通过独立程序直接使用 Hardware 执行激励轨迹、采集实测力矩并验证辨识模型。
 构建命令、模型导出脚本和配置方法见 [Dynamics ID README](examples/dynamics_id/README.md)。
 
-## Related Projects
-
-
 
 ## Contributor
 
@@ -123,4 +113,4 @@ ctest --preset debug -R '^move_joint_test$'
 
 ## DEB 发布
 
-见 [DEB 打包与内测发布](docs/releases.md)。
+见 [DEB 打包与内测发布](docs/development/releases.md)。

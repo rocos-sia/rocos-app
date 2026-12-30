@@ -1,6 +1,6 @@
 # ROCOS Robot Control — Langflow 自定义 Tool 组件
 
-Langflow 自定义组件集，封装 ROCOS-App HTTP REST API。**43 个组件，包含安全执行器、自进化记忆、语义缓存**。
+Langflow 自定义组件集，导出列表见 [rocos/__init__.py](rocos/__init__.py)。下文描述客户端代码，当前协议按 [Apifox 核对规则](../AGENTS.md#rocos-api-source-of-truth) 确认。
 
 ## 架构
 
@@ -13,7 +13,7 @@ Langflow 自定义组件集，封装 ROCOS-App HTTP REST API。**43 个组件，
     → 读状态 → 安全检查 → 执行 → WaitMove → 自动记录 → 缓存学习
 ```
 
-## 组件列表 (44 个)
+## 组件列表
 
 | 类别 | 组件 | 说明 |
 |------|------|------|
@@ -26,51 +26,31 @@ Langflow 自定义组件集，封装 ROCOS-App HTTP REST API。**43 个组件，
 | **坐标系** | `GetObjectFrames`, `GetObjectFrame`, `SetObjectFrame`, `ActivateObjectFrame`, `RemoveObjectFrame` | 工件坐标系 CRUD |
 | **坐标系** | `LoadFrames`, `SaveFrames` | YAML 批量导入/导出 |
 | **Lua 脚本** | `UploadScript`, `RunScript`, `PauseScript`, `ResumeScript`, `StopScript` | 脚本管理 |
-| **语义层** | `RocosAgentPrompt`, `RocosSafeMoveL`, `RocosSafeExecutor` | 安全执行 + 提示词 |
+| **语义层** | `RocosAgentPrompt`, `RocosSafeMoveL`, `RocosSafeExecutor`, `RocosSmartExecutor` | 提示词、执行检查和缓存路由 |
 | **容错** | `RocosErrorRecovery`, `ResetRobotFault` | 错误恢复 + 复位 |
 | **自进化** | `RocosSemanticCache`, `RocosMemory`, `RocosReflect`, `RocosKnowledge` | 缓存/记忆/自省/知识 |
 
-## 快速开始
+## 加载组件
+
+从仓库根目录执行。下面只启动已安装的 Langflow，模型密钥通过本地环境提供。不要在仓库内保存密钥。
 
 ```bash
-# 1. 启动 ROCOS
-cd build/bin && ./rocosAppMain --http_port=8080
-
-# 2. 启动 Langflow
-export LANGFLOW_COMPONENTS_PATH="/path/to/langflow_components"
-export DEEPSEEK_API_KEY="sk-xxx"
+export LANGFLOW_COMPONENTS_PATH="$PWD/langflow_components"
 langflow run
-
-# 3. 导入 Workflow
-# 基础版: ../langflow_workflows/rocos_basic.json  (Agent + DeepSeek + ROCOS Tools)
 ```
 
-## 目录结构
+仓库提供 [New Flow.json](../langflow_workflows/New%20Flow.json) 作为工作流样例。导入前检查节点、模型设置和目标地址。也可查看 [工作流生成器](gen_flow.py) 及其输出说明。
 
-```
-langflow_components/
-├── .gitignore
-├── README.md
-├── start.sh                      # 一键启动
-├── experiment.py                 # 自主试验脚本（开发工具）
-├── gen_flow.py                   # Workflow 生成器
-└── rocos/
-    ├── __init__.py               # 43 组件导出
-    ├── rocos_client.py           # 统一 HTTP 客户端
-    ├── rocos_config.py           # 配置
-    ├── rocos_robot_state.py      # 状态查询
-    ├── rocos_robot_control.py    # 使能/禁用/模式
-    ├── rocos_motion.py           # MoveJ/L/Stop/...
-    ├── rocos_jogging.py          # 点动
-    ├── rocos_frames.py           # 坐标系管理
-    ├── rocos_script.py           # Lua 脚本
-    ├── rocos_agent.py            # 语义层 + 安全执行器 + 容错
-    └── rocos_memory.py           # 记忆 + 自省 + 缓存
-```
+[start.sh](start.sh) 的 `--rocos` 分支仍向控制器传递旧的 `--sim=true`，当前 [App 入口](../src/rocosAppMain.cpp) 不支持该参数。不能依靠此选项隔离实机。需要联调时须先核对授权、后端与配置，见 [仿真环境说明](../docs/architecture/rocos_controller_architecture.md#simulation)。
+
+## 源码入口
+
+- [组件目录](rocos/) 每个启用的组件单独存放。`_internal/*.disabled` 保留历史实现，当前导入清单见上方链接。
+- [配置](rocos/rocos_config.py) · [执行检查](rocos/rocos_safe_executor.py) · [缓存路由与执行](rocos/rocos_smart_executor.py) · [试验脚本](experiment.py)
 
 ## 安全模型
 
-`RocosSafeExecutor` 是推荐的运动入口，自动完成：
+以下概括 `RocosSafeExecutor` 的客户端检查。具体条件取决于动作类型，不能用作实机安全保证。
 
 ```text
 读状态 → 检查 STOPPED+enabled
@@ -84,5 +64,5 @@ langflow_components/
 ```
 
 失败分层：
-- 规划失败 (IK/限位) → 保持 STOPPED，调整参数重试
-- 执行失败 (Fault) → ERROR_STATE → ResetRobotFault 复位
+- 规划失败（IK、限位等）时，先核对实际状态、目标和参数，避免自动重试。
+- 执行故障时核查错误和实际设备状态。复位、重新使能和重发运动指令均须满足项目的操作边界。
